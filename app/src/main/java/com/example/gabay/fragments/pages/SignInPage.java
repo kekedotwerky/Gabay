@@ -38,6 +38,7 @@ import okhttp3.Callback;
 import okhttp3.Response;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
+import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 
 public class SignInPage extends Fragment {
@@ -358,22 +359,25 @@ public class SignInPage extends Fragment {
         return email.length() > MAX_EMAIL_LENGTH ? email.substring(0, MAX_EMAIL_LENGTH) : email;
     }
 
-    private boolean validateInput(String email, String password) {
+    private boolean validateInput(String userInput, String password) {
         boolean isValid = true;
 
-        // Email validation
-        if (email.isEmpty()) {
-            showFieldError(emailError, "Email is required");
+        if (userInput.isEmpty()) {
+            showFieldError(emailError, "Email or Username is required");
             isValid = false;
-        } else if (!android.util.Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
-            showFieldError(emailError, "Please enter a valid email address");
-            isValid = false;
-        } else if (!EMAIL_PATTERN.matcher(email).matches()) {
-            showFieldError(emailError, "Please enter a valid email address");
-            isValid = false;
-        } else if (email.length() > MAX_EMAIL_LENGTH) {
-            showFieldError(emailError, "Email address is too long");
-            isValid = false;
+        } else if (userInput.contains("@")) {
+            if (!EMAIL_PATTERN.matcher(userInput).matches()) {
+                showFieldError(emailError, "Please enter a valid email address");
+                isValid = false;
+            } else if (userInput.length() > MAX_EMAIL_LENGTH) {
+                showFieldError(emailError, "Email address is too long");
+                isValid = false;
+            }
+        } else {
+            if (userInput.length() < 3) {
+                showFieldError(emailError, "Username must be at least 3 characters");
+                isValid = false;
+            }
         }
 
         // Password validation
@@ -395,13 +399,12 @@ public class SignInPage extends Fragment {
         if (isSigningIn) {
             return;
         }
-        String email = sanitizeEmail(emailInput.getText().toString());
+        String userInput = emailInput.getText().toString().trim();
         String password = passwordInput.getText().toString();
 
         clearErrors();
 
-        // validate input
-        if (!validateInput(email, password)) {
+        if (!validateInput(userInput, password)) {
             return;
         }
 
@@ -410,39 +413,58 @@ public class SignInPage extends Fragment {
         }
 
         lastSignInAttempt = System.currentTimeMillis();
-
         setLoadingState(true);
 
-        SupabaseHelper.signIn(email, password, new Callback() {
-            @Override
-            public void onFailure(@NonNull Call call, @NonNull IOException e) {
-                if (getActivity() == null) return;
-
-                getActivity().runOnUiThread(() -> {
-                    setLoadingState(false);
-                    recordFailedAttempt();
-                    showErrorMessage("Network error. Please check your connection and try again.");
-                    Log.e("SignInPage", "Network failure: " + e.getMessage());
-                });
-            }
-
-            @Override
-            public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {
-                String responseBody = response.body().string();
-                int responseCode = response.code();
-
-                if (getActivity() == null) return;
-
-                getActivity().runOnUiThread(() -> {
-                    setLoadingState(false);
-
-                    if (response.isSuccessful()) {
-                        handleSuccessfulSignIn(responseBody, email, password);
-                    } else {
-                        handleSignInError(responseCode, responseBody);
+        Executors.newSingleThreadExecutor().execute(() -> {
+            String targetEmail = userInput;
+            if (!userInput.contains("@")) {
+                String resolvedEmail = SupabaseJavaService.getEmailByUsername(userInput);
+                if (resolvedEmail != null && !resolvedEmail.isEmpty()) {
+                    targetEmail = resolvedEmail;
+                } else {
+                    final String finalUserInput = userInput;
+                    if (getActivity() != null) {
+                        getActivity().runOnUiThread(() -> {
+                            setLoadingState(false);
+                            showFieldError(emailError, "Username '" + finalUserInput + "' not found");
+                        });
                     }
-                });
+                    return;
+                }
             }
+
+            final String finalEmail = targetEmail;
+            SupabaseHelper.signIn(finalEmail, password, new Callback() {
+                @Override
+                public void onFailure(@NonNull Call call, @NonNull IOException e) {
+                    if (getActivity() == null) return;
+
+                    getActivity().runOnUiThread(() -> {
+                        setLoadingState(false);
+                        recordFailedAttempt();
+                        showErrorMessage("Network error. Please check your connection and try again.");
+                        Log.e("SignInPage", "Network failure: " + e.getMessage());
+                    });
+                }
+
+                @Override
+                public void onResponse(@NonNull Call call, @NonNull Response response) throws IOException {
+                    String responseBody = response.body().string();
+                    int responseCode = response.code();
+
+                    if (getActivity() == null) return;
+
+                    getActivity().runOnUiThread(() -> {
+                        setLoadingState(false);
+
+                        if (response.isSuccessful()) {
+                            handleSuccessfulSignIn(responseBody, finalEmail, password);
+                        } else {
+                            handleSignInError(responseCode, responseBody);
+                        }
+                    });
+                }
+            });
         });
     }
 
@@ -482,6 +504,7 @@ public class SignInPage extends Fragment {
             String userId = user.getString("id");
 
             clearFailedAttempts();
+            saveUsernameFromUser(user);
 
             // remember credentials
             boolean rememberMe = checkBox_rememberMe.isChecked();
@@ -574,6 +597,39 @@ public class SignInPage extends Fragment {
         passwordShowToggle.setEnabled(!loading);
         forgotPass.setEnabled(!loading);
         tvCreateAcc.setEnabled(!loading);
+    }
+
+    private void saveUsernameFromUser(JSONObject user) {
+        if (user == null || getActivity() == null) return;
+
+        String username = null;
+        JSONObject metadata = user.optJSONObject("user_metadata");
+        if (metadata != null) {
+            username = firstNonEmpty(
+                    metadata.optString("display_name", ""),
+                    metadata.optString("username", ""),
+                    metadata.optString("name", "")
+            );
+        }
+        if (username == null || username.trim().isEmpty()) {
+            username = user.optString("display_name", "");
+        }
+
+        if (username != null && !username.trim().isEmpty()) {
+            getActivity().getSharedPreferences("AuthPrefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("saved_username", username.trim())
+                    .apply();
+        }
+    }
+
+    private String firstNonEmpty(String... values) {
+        for (String value : values) {
+            if (value != null && !value.trim().isEmpty() && !"null".equalsIgnoreCase(value)) {
+                return value;
+            }
+        }
+        return null;
     }
 
     private void saveAuthTokens(String accessToken, String refreshToken) {

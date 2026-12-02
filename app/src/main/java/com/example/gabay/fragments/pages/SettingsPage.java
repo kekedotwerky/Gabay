@@ -267,7 +267,7 @@ public class SettingsPage extends BaseFragment {
             NotificationCompat.Builder builder = new NotificationCompat.Builder(requireContext(), CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_notif)
                     .setContentTitle("Gabay")
-                    .setContentText("Daily FSL reminders are now enabled!")
+                    .setContentText("Daily ASL reminders are now enabled!")
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                     .setAutoCancel(true);
 
@@ -363,14 +363,14 @@ public class SettingsPage extends BaseFragment {
     private void openContactUs() {
         Intent emailIntent = new Intent(Intent.ACTION_SENDTO);
         emailIntent.setData(Uri.parse("mailto:"));
-        emailIntent.putExtra(Intent.EXTRA_EMAIL, new String[]{"gabayfsl@gmail.com"});
+        emailIntent.putExtra(Intent.EXTRA_EMAIL, new String[]{"gabayasl@gmail.com"});
         emailIntent.putExtra(Intent.EXTRA_SUBJECT, "Gabay App - Contact Us");
         emailIntent.putExtra(Intent.EXTRA_TEXT, "Hello Gabay Team,\n\n");
 
         try {
             startActivity(Intent.createChooser(emailIntent, "Send email using..."));
         } catch (ActivityNotFoundException ex) {
-            Toast.makeText(requireContext(), "No email app found. Please contact us at gabayfsl@gmail.com", Toast.LENGTH_LONG).show();
+            Toast.makeText(requireContext(), "No email app found. Please contact us at gabayasl@gmail.com", Toast.LENGTH_LONG).show();
         }
     }
 

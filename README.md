@@ -1,5 +1,5 @@
-# Gabay: Filipino Sign Language (FSL) Recognition App
-Gabay (Tagalog for "Guide") is an award-winning Android-based educational platform designed to bridge the communication gap between the Deaf and hearing communities in the Philippines. By utilizing real-time Computer Vision, the app translates Filipino Sign Language (FSL) gestures into text and provides interactive learning modules.
+# Gabay: American Sign Language (ASL) Recognition App
+Gabay (Tagalog for "Guide") is an award-winning Android-based educational platform designed to bridge the communication gap between the Deaf and hearing communities in the Philippines. By utilizing real-time Computer Vision, the app translates American Sign Language (ASL) gestures into text and provides interactive learning modules.
 
 ## Achievements
 - **Best Overall Exhibit** – STI College SJDM (2025)
@@ -11,9 +11,9 @@ Gabay (Tagalog for "Guide") is an award-winning Android-based educational platfo
 - **1st Best in Use of College Theme** – STI College SJDM (2025)
 
 ## Key Features
-- **Real-time FSL Recognition:** Instant translation of hand signs using the device camera.
+- **Real-time ASL Recognition:** Instant translation of hand signs using the device camera.
 
-- **Interactive Lessons:** Structured curriculum for learning FSL alphabet, common phrases, and greetings.
+- **Interactive Lessons:** Structured curriculum for learning ASL alphabet, common phrases, and greetings.
 
 - **Progress Tracking:** Quiz modules to assess user mastery of signs.
 
@@ -33,7 +33,7 @@ Gabay (Tagalog for "Guide") is an award-winning Android-based educational platfo
 ## The Team
 **Lead Developer / AI Integration** - Cian Francis Kyle Bernales 
 
- **Quality Assurance / FSL Presenter/Signer / Documentation** - Francine Belone 
+ **Quality Assurance / ASL Presenter/Signer / Documentation** - Francine Belone 
 
 **Project Manager / Documentation / Research** - Johari Soriao
 

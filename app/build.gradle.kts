@@ -3,6 +3,8 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
+buildDir = file("$rootDir/build_final")
+
 android {
     namespace = "com.example.gabay"
     compileSdk = 34
@@ -48,7 +50,7 @@ android {
 
     // FIXED: Use proper syntax for Kotlin DSL
     androidResources {
-        noCompress += listOf("tflite", "task")
+        noCompress += listOf("tflite", "task", "ptl")
     }
 
     // FIXED: Use proper packaging syntax for Kotlin DSL
@@ -146,6 +148,9 @@ dependencies {
     // TensorFlow Lite 2.17.0 for opcode version 12
     implementation("org.tensorflow:tensorflow-lite:2.17.0")
     implementation("org.tensorflow:tensorflow-lite-support:0.4.4")
+
+    // PyTorch Android Lite for Conformer Model (.ptl)
+    implementation("org.pytorch:pytorch_android_lite:2.1.0")
 
     // Card view dependency
     implementation("com.google.android.material:material:1.11.0")

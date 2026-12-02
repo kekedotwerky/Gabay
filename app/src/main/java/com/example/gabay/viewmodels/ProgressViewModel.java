@@ -358,26 +358,37 @@ public class ProgressViewModel extends ViewModel {
             // Get profile data from user_profiles table
             JSONObject profile = SupabaseJavaService.getUserProfile();
 
-            String finalUsername = "User";
-            String userEmail = SupabaseJavaService.getAuthUserEmail(); // GET EMAIL HERE
-
-            if (userEmail == null || userEmail.isEmpty()) {
+            String authDisplayName = SupabaseJavaService.getAuthUserDisplayName();
+            String finalUsername = (authDisplayName != null && !authDisplayName.trim().isEmpty()) ? authDisplayName.trim() : "User";
+            
+            String userEmail = null;
+            if (profile != null) {
+                userEmail = profile.optString("email", null);
+            }
+            if (userEmail == null || userEmail.trim().isEmpty() || userEmail.equalsIgnoreCase("user@example.com")) {
+                userEmail = SupabaseJavaService.getAuthUserEmail();
+            }
+            if (userEmail == null || userEmail.trim().isEmpty()) {
                 userEmail = "user@example.com"; // fallback
                 Log.w("ProgressViewModel", "Using fallback email");
             }
 
             if (profile != null) {
                 try {
-                    // Get username from user_profiles table
-                    finalUsername = profile.optString("username", null);
-
-                    // If username is not in user_profiles, fallback to auth display name
-                    if (finalUsername == null || finalUsername.isEmpty()) {
-                        finalUsername = SupabaseJavaService.getAuthUserDisplayName();
+                    // Check all possible username/display_name column keys in Supabase user_profiles table.
+                    // Ignore the generic "User" placeholder so it never hides the real
+                    // username entered during sign-up (stored in auth user_metadata).
+                    if (isUsableName(profile.optString("display_name", null))) {
+                        finalUsername = profile.optString("display_name").trim();
+                    } else if (isUsableName(profile.optString("username", null))) {
+                        finalUsername = profile.optString("username").trim();
+                    } else if (isUsableName(profile.optString("name", null))) {
+                        finalUsername = profile.optString("name").trim();
+                    } else if (isUsableName(profile.optString("full_name", null))) {
+                        finalUsername = profile.optString("full_name").trim();
                     }
 
-                    // If still null, use default
-                    if (finalUsername == null || finalUsername.isEmpty()) {
+                    if (finalUsername == null || finalUsername.trim().isEmpty()) {
                         finalUsername = "User";
                     }
 
@@ -407,6 +418,12 @@ public class ProgressViewModel extends ViewModel {
                 setUserProfileFromAuth(finalUsername, userEmail);
             }
         });
+    }
+
+    private boolean isUsableName(String value) {
+        return value != null
+                && !value.trim().isEmpty()
+                && !value.trim().equalsIgnoreCase("User");
     }
 
     // NEW METHOD: Set profile from authentication data

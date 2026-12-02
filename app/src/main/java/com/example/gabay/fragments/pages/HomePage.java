@@ -5,11 +5,14 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.util.Log;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -47,6 +50,12 @@ public class HomePage extends BaseFragment {
     private ProgressViewModel progressViewModel;
     private CardView[] chapterCards;
 
+    private HorizontalScrollView chaptersScrollView;
+    private final Handler autoScrollHandler = new Handler(android.os.Looper.getMainLooper());
+    private Runnable autoScrollRunnable;
+    private int autoScrollDirection = 1;
+    private boolean isUserScrolling = false;
+
     @Nullable
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater,
@@ -59,12 +68,11 @@ public class HomePage extends BaseFragment {
         ConstraintLayout mainLayout = view.findViewById(R.id.main); // ✅ inner layout
         swipeRefreshLayout = view.findViewById(R.id.swipeRefreshLayout);
 
-        progressCardView = view.findViewById(R.id.progress_card);
         userTitleTextView = view.findViewById(R.id.user_greet);
         lessonsTitleTextView = view.findViewById(R.id.lessons_title);
-        todoDescTextView = view.findViewById(R.id.progress_percentage);
-        progressBar = view.findViewById(R.id.progress_bar);
         swipeRefreshLayout = view.findViewById(R.id.swipeRefreshLayout);
+        chaptersScrollView = view.findViewById(R.id.chapters_horizontal_scroll);
+        setupAutoScroll();
 
         swipeRefreshLayout.setColorSchemeResources(R.color.secondaryColor);
         swipeRefreshLayout.setProgressBackgroundColorSchemeResource(R.color.primaryColor);
@@ -158,23 +166,43 @@ public class HomePage extends BaseFragment {
             Log.e("ProgressDebug", "HomePage: ProgressViewModel is null, cannot load profile");
         }
     }
+    /**
+     * The username entered during account creation is stored in AuthPrefs as
+     * "saved_username". Show that exact username on the home page first, then
+     * fall back to the profile from Supabase or a generic label.
+     */
+    private String resolveUsername(ProgressViewModel.UserProfile profile) {
+        if (getContext() != null) {
+            android.content.SharedPreferences prefs = getContext()
+                    .getSharedPreferences("AuthPrefs", android.content.Context.MODE_PRIVATE);
+            String savedUsername = prefs.getString("saved_username", null);
+            if (savedUsername != null && !savedUsername.trim().isEmpty()) {
+                return savedUsername.trim();
+            }
+        }
+
+        if (profile != null && profile.getUsername() != null
+                && !profile.getUsername().trim().isEmpty()
+                && !profile.getUsername().equalsIgnoreCase("User")) {
+            return profile.getUsername().trim();
+        }
+
+        return "User";
+    }
+
     @Override
     protected void updateProgressDisplay() {
         if (!isFragmentActive() || progressViewModel == null) return;
 
-        // Update user title with profile data
+        // Update user title with the username saved during sign-up.
         ProgressViewModel.UserProfile profile = progressViewModel.getUserProfile().getValue();
-        if (profile != null && userTitleTextView != null) {
-            userTitleTextView.setText(" "+profile.getUsername() + "!");
-            Log.d("ProgressDebug", "HomePage: Updated greeting with username: " + profile.getUsername());
-        } else {
-            // Fallback if profile not loaded yet
-            userTitleTextView.setText("User!");
-            Log.d("ProgressDebug", "HomePage: Using fallback greeting");
+        if (userTitleTextView != null) {
+            userTitleTextView.setText(resolveUsername(profile) + "!");
         }
 
         updateProgressCard();
         updateChapterCardsProgress();
+        updateHorizontalChapterCards();
     }
 
     private void setupProgressObservers() {
@@ -216,17 +244,14 @@ public class HomePage extends BaseFragment {
             if (isFragmentActive()) {
                 Log.d("ProgressDebug", "HomePage: Updating chapter cards from progress change");
                 updateChapterCardsProgress();
+                updateHorizontalChapterCards();
             }
         });
 
         progressViewModel.getUserProfile().observe(getViewLifecycleOwner(), profile -> {
             Log.d("ProgressDebug", "HomePage: UserProfile LiveData triggered");
             if (isFragmentActive() && userTitleTextView != null) {
-                if (profile != null && profile.getUsername() != null && !profile.getUsername().isEmpty()) {
-                    userTitleTextView.setText(" "+profile.getUsername() + "!");
-                } else {
-                    userTitleTextView.setText("User");
-                }
+                userTitleTextView.setText(resolveUsername(profile) + "!");
             }
         });
 
@@ -234,34 +259,7 @@ public class HomePage extends BaseFragment {
     }
 
     private void updateProgressCard() {
-        Log.d("ProgressDebug", "HomePage: updateProgressCard called");
-
-        if (progressViewModel == null) {
-            Log.d("ProgressDebug", "ProgressViewModel is NULL in updateProgressCard");
-            return;
-        }
-        if (todoDescTextView == null) {
-            Log.d("ProgressDebug", "todoDescTextView is NULL");
-            return;
-        }
-        if (progressBar == null) {
-            Log.d("ProgressDebug", "progressBar is NULL");
-            return;
-        }
-
-        Integer totalProgressValue = progressViewModel.getTotalProgress().getValue();
-        int totalProgress = (totalProgressValue != null) ? totalProgressValue : 0;
-
-        Log.d("ProgressDebug", "HomePage: Total progress = " + totalProgress + "%");
-
-        todoDescTextView.setText(totalProgress + "%");
-
-        // Update progress bar
-        progressBar.setProgress(totalProgress);
-        Log.d("ProgressDebug", "HomePage: Progress bar set to " + totalProgress + "%");
-
-        // Force UI refresh
-        progressBar.invalidate();
+        updateHorizontalChapterCards();
     }
 
     private void updateChapterCardsProgress() {
@@ -324,6 +322,74 @@ public class HomePage extends BaseFragment {
             default: return R.string.chapter_1;
         }
     }
+
+    private void updateHorizontalChapterCards() {
+        if (progressViewModel == null || getView() == null) return;
+
+        int[] horizontalCardIds = {
+                R.id.h_chpt1, R.id.h_chpt2, R.id.h_chpt3, R.id.h_chpt4, R.id.h_chpt5
+        };
+
+        String[] chapterTitles = {
+                "Chapter 1 · Filipino Alphabet",
+                "Chapter 2 · Common Greetings",
+                "Chapter 3 · Numbers",
+                "Chapter 4 · Questions",
+                "Chapter 5 · Family & People"
+        };
+
+        for (int i = 0; i < horizontalCardIds.length; i++) {
+            int chapterNumber = i + 1;
+            ProgressViewModel.ChapterProgress progress = progressViewModel.getChapterProgressObject(chapterNumber);
+            View card = getView().findViewById(horizontalCardIds[i]);
+
+            if (card != null) {
+                TextView titleView = card.findViewById(R.id.horizontal_chapter_title);
+                ProgressBar progressBarView = card.findViewById(R.id.horizontal_chapter_progress_bar);
+                TextView percentageView = card.findViewById(R.id.horizontal_chapter_percentage);
+
+                if (titleView != null) {
+                    titleView.setText(chapterTitles[i]);
+                }
+
+                if (progress != null) {
+                    int percent = progress.getProgressPercentage();
+                    if (percentageView != null) {
+                        percentageView.setText(percent + "%");
+                    }
+                    if (progressBarView != null) {
+                        progressBarView.setProgress(percent);
+                    }
+                }
+
+                View.OnClickListener openChapterListener = v -> {
+                    Fragment chapterFrag = null;
+                    switch (chapterNumber) {
+                        case 1: chapterFrag = GabAIPage.newInstance(1, 1); break;
+                        case 2: chapterFrag = GabAIPage.newInstance(0, 2); break;
+                        case 3: chapterFrag = GabAIPage.newInstance(2, 3); break;
+                        case 4: chapterFrag = GabAIPage.newInstance(0, 4); break;
+                        case 5: chapterFrag = GabAIPage.newInstance(0, 5); break;
+                    }
+                    if (chapterFrag != null && getActivity() instanceof MainActivity) {
+                        MainActivity activity = (MainActivity) getActivity();
+                        String title = getString(getChapterStringResource(chapterNumber));
+                        activity.showActionBarWithTitle(title);
+                        activity.getSupportFragmentManager().beginTransaction()
+                                .replace(R.id.fragment_container, chapterFrag)
+                                .addToBackStack(null)
+                                .commit();
+                    }
+                };
+
+                card.setOnClickListener(openChapterListener);
+                View startBtn = card.findViewById(R.id.start_lesson_button);
+                if (startBtn != null) {
+                    startBtn.setOnClickListener(openChapterListener);
+                }
+            }
+        }
+    }
     private void initializeChapterCards() {
         if (!isFragmentActive() || rootView == null) return; // Added null check for rootView
 
@@ -377,11 +443,11 @@ public class HomePage extends BaseFragment {
         Fragment selectedChapter = null;
 
         switch (chapterNumber) {
-            case 1: selectedChapter = new Chapter1(); break;
-            case 2: selectedChapter = new Chapter2(); break;
-            case 3: selectedChapter = new Chapter3(); break;
-            case 4: selectedChapter = new Chapter4(); break;
-            case 5: selectedChapter = new Chapter5(); break;
+            case 1: selectedChapter = GabAIPage.newInstance(1, 1); break;
+            case 2: selectedChapter = GabAIPage.newInstance(0, 2); break;
+            case 3: selectedChapter = GabAIPage.newInstance(2, 3); break;
+            case 4: selectedChapter = GabAIPage.newInstance(0, 4); break;
+            case 5: selectedChapter = GabAIPage.newInstance(0, 5); break;
             default: return;
         }
 
@@ -400,6 +466,7 @@ public class HomePage extends BaseFragment {
 
     @Override
     protected void cleanupResources() {
+        stopAutoScroll();
         // for cleaning up any resources specific to HomePage
         mainContentContainer = null;
         progressCardView = null;
@@ -409,5 +476,71 @@ public class HomePage extends BaseFragment {
         progressBar = null;
         chapterCards = null; // Changed from chapterButtons
         progressViewModel = null;
+        chaptersScrollView = null;
+    }
+
+    private void setupAutoScroll() {
+        if (chaptersScrollView == null) return;
+
+        chaptersScrollView.setOnTouchListener((v, event) -> {
+            switch (event.getAction()) {
+                case MotionEvent.ACTION_DOWN:
+                case MotionEvent.ACTION_MOVE:
+                    isUserScrolling = true;
+                    stopAutoScroll();
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    isUserScrolling = false;
+                    v.performClick();
+                    autoScrollHandler.postDelayed(this::startAutoScroll, 4000);
+                    break;
+            }
+            return false;
+        });
+
+        startAutoScroll();
+    }
+
+    private void startAutoScroll() {
+        if (isUserScrolling || chaptersScrollView == null) return;
+        stopAutoScroll();
+
+        autoScrollRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (!isFragmentActive() || chaptersScrollView == null || isUserScrolling) return;
+
+                View child = chaptersScrollView.getChildAt(0);
+                if (child == null) return;
+
+                int maxScroll = Math.max(0, child.getWidth() - chaptersScrollView.getWidth());
+                if (maxScroll <= 0) return;
+
+                int currentX = chaptersScrollView.getScrollX();
+                if (currentX >= maxScroll) {
+                    autoScrollDirection = -1; // slowly swipe left
+                } else if (currentX <= 0) {
+                    autoScrollDirection = 1; // slowly swipe right
+                }
+
+                int step = Math.max(1, Math.round(getResources().getDisplayMetrics().density));
+                int nextX = Math.max(0, Math.min(maxScroll, currentX + autoScrollDirection * step));
+                chaptersScrollView.scrollTo(nextX, 0);
+
+                chaptersScrollView.postOnAnimation(this);
+            }
+        };
+
+        chaptersScrollView.postOnAnimation(autoScrollRunnable);
+    }
+
+    private void stopAutoScroll() {
+        if (autoScrollRunnable != null) {
+            autoScrollHandler.removeCallbacks(autoScrollRunnable);
+            if (chaptersScrollView != null) {
+                chaptersScrollView.removeCallbacks(autoScrollRunnable);
+            }
+        }
     }
 }

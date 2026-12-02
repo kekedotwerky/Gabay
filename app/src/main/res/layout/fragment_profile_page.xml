@@ -118,7 +118,8 @@
                     android:layout_height="wrap_content"
                     android:text="johndoe@gmail.com"
                     android:textColor="@color/accentTextColor"
-                    android:textSize="14sp" />
+                    android:textSize="14sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <!-- Learning Progress Section -->

@@ -92,7 +92,7 @@ public class NotificationReceiver extends BroadcastReceiver {
 
             NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_notif)
-                    .setContentTitle("Gabay - Filipino Sign Language")
+                    .setContentTitle("Gabay - American Sign Language")
                     .setContentText(contentText)
                     .setStyle(new NotificationCompat.BigTextStyle().bigText(contentText))
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -136,37 +136,37 @@ public class NotificationReceiver extends BroadcastReceiver {
 
     private String[] getDailyNotifications() {
         return new String[]{
-                "📚 Daily FSL Practice! Learn a new sign today and expand your communication skills!",
-                "🌟 Consistency is key! Spend 5 minutes practicing Filipino Sign Language now.",
-                "💫 Your FSL journey continues! Open Gabay to learn something new today.",
+                "📚 Daily ASL Practice! Learn a new sign today and expand your communication skills!",
+                "🌟 Consistency is key! Spend 5 minutes practicing American Sign Language now.",
+                "💫 Your ASL journey continues! Open Gabay to learn something new today.",
 
                 // Educational & Practical
-                "👋 Did you know? Practice the Filipino Sign Language alphabet today!",
+                "👋 Did you know? Practice the American Sign Language alphabet today!",
                 "🗣️ Learn how to sign basic Filipino greetings in today's session!",
-                "🔄 Quick FSL Tip: Master 3 new signs every day and see your progress soar!",
+                "🔄 Quick ASL Tip: Master 3 new signs every day and see your progress soar!",
 
                 // Cultural & Community Focused
                 "🤟 Connect with the Filipino Deaf community through sign language! Practice now.",
                 "🇵🇭 Embrace Filipino culture through sign language. Learn a new phrase today!",
-                "❤️ Communication bridges gaps. Practice FSL to connect with more people!",
+                "❤️ Communication bridges gaps. Practice ASL to connect with more people!",
 
                 // Progress & Achievement
-                "📈 Your FSL skills are growing! Continue your daily learning streak today!",
+                "📈 Your ASL skills are growing! Continue your daily learning streak today!",
                 "🎯 Daily Challenge: Can you sign 'Kumusta' perfectly? Let's practice!",
                 "🏆 Consistency builds fluency! Don't break your learning streak - practice now!",
 
                 // Practical Usage
-                "🛍️ Learn FSL signs for shopping and dining - useful for everyday conversations!",
+                "🛍️ Learn ASL signs for shopping and dining - useful for everyday conversations!",
 
                 // Interactive & Engaging
-                "🔍 Quiz Time! Test your FSL knowledge with today's quick sign recognition!",
-                "🎭 Learn emotional expressions in FSL - convey feelings without words!",
+                "🔍 Quiz Time! Test your ASL knowledge with today's quick sign recognition!",
+                "🎭 Learn emotional expressions in ASL - convey feelings without words!",
                 "📝 New Lesson Available: Emergency signs that could be life-saving!",
 
                 // Weekend Specials
-                "🎉 Weekend Learning! Explore fun FSL phrases for social situations!",
-                "📖 Story Time: Learn how to sign a short Filipino story in FSL!",
-                "👥 Social Signs Saturday: Master introductions and conversations in FSL!"
+                "🎉 Weekend Learning! Explore fun ASL phrases for social situations!",
+                "📖 Story Time: Learn how to sign a short Filipino story in ASL!",
+                "👥 Social Signs Saturday: Master introductions and conversations in ASL!"
         };
     }
 }

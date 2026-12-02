@@ -360,14 +360,31 @@ public class AuthActivity extends AppCompatActivity {
     private void createUserProfileIfNeeded(JSONObject user) {
         new Thread(() -> {
             try {
-                String displayName = user.optString("user_metadata", "User");
-                if (displayName.equals("User")) {
+                String displayName = null;
+                JSONObject metadata = user.optJSONObject("user_metadata");
+                if (metadata != null) {
+                    displayName = metadata.optString("display_name", "");
+                    if (displayName.trim().isEmpty()) {
+                        displayName = metadata.optString("name", "");
+                    }
+                }
+                if (displayName == null || displayName.trim().isEmpty()) {
+                    displayName = user.optString("display_name", "");
+                }
+                if (displayName.trim().isEmpty()) {
                     // Try to get name from email
                     String email = user.optString("email", "");
                     if (!email.isEmpty()) {
                         displayName = email.split("@")[0];
                     }
                 }
+                if (displayName.trim().isEmpty()) {
+                    displayName = "User";
+                }
+
+                sharedPreferences.edit()
+                        .putString("saved_username", displayName.trim())
+                        .apply();
 
                 boolean profileCreated = SupabaseJavaService.createUserProfile(displayName);
                 if (profileCreated) {

@@ -9,14 +9,9 @@
         android:title="Home" />
 
     <item
-        android:id="@+id/nav_GabAI"
-        android:icon="@drawable/hello"
-        android:title="SENYAS" />
-
-<!--    <item-->
-<!--        android:id="@+id/nav_Dictionary"-->
-<!--        android:icon="@drawable/ic_dictionary"-->
-<!--        android:title="Dictionary" />-->
+        android:id="@+id/nav_History"
+        android:icon="@drawable/ic_time_notif"
+        android:title="History" />
 
     <item
         android:id="@+id/nav_Profile"

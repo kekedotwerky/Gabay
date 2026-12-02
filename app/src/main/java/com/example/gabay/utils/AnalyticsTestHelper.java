@@ -23,7 +23,7 @@ public class AnalyticsTestHelper {
         new Thread(() -> {
             try {
                 // Test rating submission
-                boolean success = UserAnalyticsService.submitAppRating(5, "Great app for learning FSL!");
+                boolean success = UserAnalyticsService.submitAppRating(5, "Great app for learning ASL!");
                 Log.d(TAG, "Rating submission test: " + (success ? "SUCCESS" : "FAILED"));
                 
                 // Test analytics retrieval

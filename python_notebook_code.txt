@@ -1,0 +1,659 @@
+# CELL 1: Install Dependencies & Auto-Locate ASL_Citizen Dataset
+!pip install -q mediapipe opencv-python-headless scikit-learn
+
+import os, re, json, random, zipfile
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import Dataset, DataLoader
+from torch.utils.mobile_optimizer import optimize_for_mobile
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import f1_score, precision_score, recall_score, classification_report
+from IPython.display import HTML, display
+
+SEED = 42
+random.seed(SEED)
+np.random.seed(SEED)
+torch.manual_seed(SEED)
+torch.cuda.manual_seed_all(SEED)
+
+ASL_ROOT = None
+for root, dirs, _ in os.walk('/kaggle/input'):
+    if 'splits' in dirs and 'videos' in dirs:
+        ASL_ROOT = root
+        break
+
+assert ASL_ROOT is not None, f"Hindi naka-attach ang ASL_Citizen! Nakita sa /kaggle/input: {os.listdir('/kaggle/input')}"
+print(f"SUCCESS! ASL_Citizen Root Found: {ASL_ROOT}")
+---CELL---
+# CELL 2: ASL Citizen Only (Top 150 Classes) & Android labels.json Generation
+NUM_CLASSES = 150
+NUM_FRAMES = 32
+
+# Landmark Breakdown (89 landmarks * 3 coords = 267 raw features):
+# - Shoulders & Arms (12 pose points: indices 11..22) -> 36 features
+# - Left Hand (21 points) -> 63 features
+# - Right Hand (21 points) -> 63 features
+# - Face Keypoints (35 points: brows, eyes, nose, lips) -> 105 features
+# Total Raw = 267 | With Velocity (Δx, Δy, Δz) = 534 features
+NUM_LANDMARKS = 89
+RAW_FEATURES = NUM_LANDMARKS * 3   # 267
+IN_FEATURES = RAW_FEATURES * 2     # 534
+
+videos_dir = os.path.join(ASL_ROOT, 'videos')
+existing_asl_files = set(os.listdir(videos_dir))
+
+records = []
+for split_file in ['train.csv', 'val.csv', 'test.csv']:
+    csv_path = os.path.join(ASL_ROOT, 'splits', split_file)
+    if os.path.exists(csv_path):
+        df_split = pd.read_csv(csv_path)
+        for _, row in df_split.iterrows():
+            vid_file = str(row['Video file']).strip()
+            if vid_file in existing_asl_files:
+                raw_gloss = re.sub(r'\d+$', '', str(row['Gloss']).upper())
+                clean_label = re.sub(r'[^A-Z0-9]+', '', raw_gloss)
+                if clean_label:
+                    records.append({
+                        'video_path': os.path.join(videos_dir, vid_file),
+                        'label': clean_label,
+                        'orig_split': split_file.replace('.csv', '')
+                    })
+
+df_all = pd.DataFrame(records).drop_duplicates(subset=['video_path']).reset_index(drop=True)
+assert len(df_all) > 0, "Walang nahanap na valid .mp4 files sa ASL_Citizen!"
+
+# Kunin ang Top 150 classes na may pinakamaraming videos sa ASL Citizen
+top_150_labels = sorted(df_all['label'].value_counts().head(NUM_CLASSES).index.tolist())
+df_filtered = df_all[df_all['label'].isin(top_150_labels)].reset_index(drop=True)
+
+label2idx = {lbl: idx for idx, lbl in enumerate(top_150_labels)}
+idx2label = {str(idx): lbl for idx, lbl in enumerate(top_150_labels)}
+df_filtered['class_idx'] = df_filtered['label'].map(label2idx)
+
+with open('/kaggle/working/labels.json', 'w', encoding='utf-8') as f:
+    json.dump({
+        "dataset": "ASL_Citizen_Only",
+        "num_classes": len(top_150_labels),
+        "num_frames": NUM_FRAMES,
+        "raw_features": RAW_FEATURES,
+        "in_features": IN_FEATURES,
+        "landmark_layout": {
+            "shoulders_arms": "0:36 (12 pts: pose 11..22)",
+            "left_hand": "36:99 (21 pts)",
+            "right_hand": "99:162 (21 pts)",
+            "face": "162:267 (35 pts)"
+        },
+        "labels": top_150_labels,
+        "idx2label": idx2label
+    }, f, indent=2)
+
+df_filtered.to_csv('/kaggle/working/asl_citizen_150_manifest.csv', index=False)
+print(f"ASL Citizen Top-{NUM_CLASSES} Total Videos: {len(df_filtered)}")
+print(f"Min videos/class: {df_filtered['label'].value_counts().min()} | Max videos/class: {df_filtered['label'].value_counts().max()}")
+print("Sample 10 Labels:", top_150_labels[:10])
+---CELL---
+# CELL 3: OpenCV + MediaPipe Extraction (Shoulders, Arms, Both Hands & Face -> [32, 267])
+import urllib.request
+import cv2
+import mediapipe as mp
+from mediapipe.tasks import python as mp_python
+from mediapipe.tasks.python import vision
+from concurrent.futures import ProcessPoolExecutor
+from tqdm import tqdm
+
+NPY_DIR = '/kaggle/working/asl_citizen_150_npy'
+MODEL_DIR = '/kaggle/working/mp_models'
+os.makedirs(NPY_DIR, exist_ok=True)
+os.makedirs(MODEL_DIR, exist_ok=True)
+
+TASK_MODELS = {
+    "pose": (os.path.join(MODEL_DIR, "pose_landmarker_full.task"), "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task"),
+    "hand": (os.path.join(MODEL_DIR, "hand_landmarker.task"), "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"),
+    "face": (os.path.join(MODEL_DIR, "face_landmarker.task"), "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task")
+}
+
+for _, (local_path, url) in TASK_MODELS.items():
+    if not os.path.exists(local_path):
+        urllib.request.urlretrieve(url, local_path)
+
+# Pose indices para sa Shoulders (11,12), Elbows (13,14), Wrists (15,16), at Hand-base (17..22)
+UPPER_BODY_IDX = [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]
+# Face indices para sa Expressive Regions (Brows, Eyes, Nose, Lips)
+FACE_KEY_IDX = [
+    1, 4, 33, 61, 133, 145, 159, 263, 291, 362, 374, 386,
+    0, 13, 14, 17, 78, 308, 46, 52, 53, 65, 70, 276, 282, 283, 295, 300,
+    10, 152, 234, 454, 93, 323, 168
+]
+
+_pose_det = _hand_det = _face_det = None
+
+def _init_worker():
+    global _pose_det, _hand_det, _face_det
+    _pose_det = vision.PoseLandmarker.create_from_options(
+        vision.PoseLandmarkerOptions(
+            base_options=mp_python.BaseOptions(model_asset_path=TASK_MODELS["pose"][0]),
+            running_mode=vision.RunningMode.IMAGE,
+            num_poses=1,
+            min_pose_detection_confidence=0.4
+        )
+    )
+    _hand_det = vision.HandLandmarker.create_from_options(
+        vision.HandLandmarkerOptions(
+            base_options=mp_python.BaseOptions(model_asset_path=TASK_MODELS["hand"][0]),
+            running_mode=vision.RunningMode.IMAGE,
+            num_hands=2,
+            min_hand_detection_confidence=0.35
+        )
+    )
+    _face_det = vision.FaceLandmarker.create_from_options(
+        vision.FaceLandmarkerOptions(
+            base_options=mp_python.BaseOptions(model_asset_path=TASK_MODELS["face"][0]),
+            running_mode=vision.RunningMode.IMAGE,
+            num_faces=1,
+            min_face_detection_confidence=0.4
+        )
+    )
+
+def process_single_video(args):
+    idx, video_path = args
+    out_file = os.path.join(NPY_DIR, f"sample_{idx:05d}.npy")
+    if os.path.exists(out_file):
+        return out_file
+
+    cap = cv2.VideoCapture(video_path)
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    if total_frames <= 0:
+        cap.release()
+        np.save(out_file, np.zeros((NUM_FRAMES, RAW_FEATURES), dtype=np.float32))
+        return out_file
+
+    # Trim 5% idle start & end frames para nakatutok sa aktwal na sign
+    start_f = int(total_frames * 0.05)
+    end_f = max(start_f + 1, int(total_frames * 0.95) - 1)
+    frame_indices = np.linspace(start_f, end_f, NUM_FRAMES, dtype=int)
+
+    seq = []
+    for f_idx in frame_indices:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(f_idx))
+        ret, frame = cap.read()
+        if not ret:
+            seq.append(np.zeros(RAW_FEATURES, dtype=np.float32))
+            continue
+
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+
+        # 1. Shoulders & Arms (12 landmarks -> 36 values)
+        p_res = _pose_det.detect(mp_image)
+        pose_left_wrist, pose_right_wrist = None, None
+        if p_res.pose_landmarks:
+            plms = p_res.pose_landmarks[0]
+            arms = np.array([[plms[i].x, plms[i].y, plms[i].z] for i in UPPER_BODY_IDX], dtype=np.float32).flatten()
+            pose_left_wrist = np.array([plms[15].x, plms[15].y])
+            pose_right_wrist = np.array([plms[16].x, plms[16].y])
+        else:
+            arms = np.zeros(36, dtype=np.float32)
+
+        # 2. Both Hands (21 Left + 21 Right -> 126 values) gamit ang Spatial Wrist-Matching
+        h_res = _hand_det.detect(mp_image)
+        lh, rh = np.zeros(63, dtype=np.float32), np.zeros(63, dtype=np.float32)
+        if h_res.hand_landmarks:
+            detected_hands = []
+            for h_idx, h_lms in enumerate(h_res.hand_landmarks):
+                coords = np.array([[l.x, l.y, l.z] for l in h_lms], dtype=np.float32)
+                wrist_xy = coords[0, :2]
+                mp_side = h_res.handedness[h_idx][0].category_name.lower() if (h_res.handedness and len(h_res.handedness) > h_idx) else 'unknown'
+                detected_hands.append((coords.flatten(), wrist_xy, mp_side))
+
+            # Kung parehong may pose wrist, itugma ang bawat kamay sa pinakamalapit na anatomical wrist
+            if pose_left_wrist is not None and pose_right_wrist is not None and len(detected_hands) <= 2:
+                if len(detected_hands) == 2:
+                    c0, w0, _ = detected_hands[0]
+                    c1, w1, _ = detected_hands[1]
+                    cost_0L_1R = np.linalg.norm(w0 - pose_left_wrist) + np.linalg.norm(w1 - pose_right_wrist)
+                    cost_1L_0R = np.linalg.norm(w1 - pose_left_wrist) + np.linalg.norm(w0 - pose_right_wrist)
+                    if cost_0L_1R <= cost_1L_0R:
+                        lh, rh = c0, c1
+                    else:
+                        lh, rh = c1, c0
+                elif len(detected_hands) == 1:
+                    c0, w0, _ = detected_hands[0]
+                    if np.linalg.norm(w0 - pose_left_wrist) <= np.linalg.norm(w0 - pose_right_wrist):
+                        lh = c0
+                    else:
+                        rh = c0
+            else:
+                for coords_flat, _, mp_side in detected_hands:
+                    if mp_side == 'left' and np.abs(lh).sum() == 0:
+                        lh = coords_flat
+                    elif mp_side == 'right' and np.abs(rh).sum() == 0:
+                        rh = coords_flat
+
+        # 3. Face Keypoints (35 landmarks -> 105 values)
+        f_res = _face_det.detect(mp_image)
+        if f_res.face_landmarks:
+            flms = f_res.face_landmarks[0]
+            face = np.array([[flms[i].x, flms[i].y, flms[i].z] for i in FACE_KEY_IDX], dtype=np.float32).flatten()
+        else:
+            face = np.zeros(105, dtype=np.float32)
+
+        seq.append(np.concatenate([arms, lh, rh, face]).astype(np.float32))
+
+    cap.release()
+    seq_arr = np.array(seq, dtype=np.float32)
+
+    # Forward/Backward fill para sa mga single-frame landmark dropouts
+    for t in range(1, NUM_FRAMES):
+        if np.abs(seq_arr[t, 36:99]).sum() == 0 and np.abs(seq_arr[t-1, 36:99]).sum() > 0:
+            seq_arr[t, 36:99] = seq_arr[t-1, 36:99]
+        if np.abs(seq_arr[t, 99:162]).sum() == 0 and np.abs(seq_arr[t-1, 99:162]).sum() > 0:
+            seq_arr[t, 99:162] = seq_arr[t-1, 99:162]
+
+    np.save(out_file, seq_arr)
+    return out_file
+
+tasks = list(zip(df_filtered.index.tolist(), df_filtered['video_path'].tolist()))
+with ProcessPoolExecutor(max_workers=min(4, os.cpu_count() or 2), initializer=_init_worker) as executor:
+    df_filtered['npy_path'] = list(tqdm(executor.map(process_single_video, tasks), total=len(tasks), desc="Extracting ASL Citizen [32, 267]"))
+
+print("Extraction complete! Sample shape:", np.load(df_filtered['npy_path'].iloc[0]).shape)
+---CELL---
+# CELL 4: Shoulder Normalization + Two-Hand Safe Augmentation + Multi-Scale CNN-Conformer
+class SignLandmarkDataset(Dataset):
+    def __init__(self, df, augment=False):
+        self.paths = df['npy_path'].values
+        self.labels = df['class_idx'].values
+        self.augment = augment
+
+    def __len__(self):
+        return len(self.paths)
+
+    def normalize_sequence(self, x):
+        # x shape: (32, 267) -> reshape sa (32, 89, 3)
+        # Index 0 = Left Shoulder (pose 11), Index 1 = Right Shoulder (pose 12)
+        seq = x.reshape(NUM_FRAMES, NUM_LANDMARKS, 3).copy()
+        l_sh = seq[:, 0:1, :]
+        r_sh = seq[:, 1:2, :]
+
+        valid_sh = (np.abs(l_sh).sum(axis=-1, keepdims=True) > 0) & (np.abs(r_sh).sum(axis=-1, keepdims=True) > 0)
+        center = np.where(valid_sh, (l_sh + r_sh) / 2.0, np.array([[[0.5, 0.5, 0.0]]], dtype=np.float32))
+        scale = np.linalg.norm(l_sh[:, :, :2] - r_sh[:, :, :2], axis=-1, keepdims=True)
+        scale = np.where(valid_sh & (scale > 1e-3), scale, 0.25)
+
+        mask = (np.abs(seq).sum(axis=-1, keepdims=True) > 0)
+        seq = np.where(mask, (seq - center) / scale, 0.0)
+        return seq.reshape(NUM_FRAMES, RAW_FEATURES)
+
+    def mirror_two_hands(self, x):
+        # Tamang Horizontal Flip: Binaligtad ang normalized X (-X) AT pinagpapalit ang Left/Right sides
+        seq = x.reshape(NUM_FRAMES, NUM_LANDMARKS, 3).copy()
+        mask = (np.abs(seq).sum(axis=-1) > 0)
+        seq[:, :, 0] = np.where(mask, -seq[:, :, 0], 0.0)
+
+        # 1. Pagpalitin ang Left at Right Arms (pairs: (0,1), (2,3), (4,5), (6,7), (8,9), (10,11))
+        for l_i, r_i in [(0, 1), (2, 3), (4, 5), (6, 7), (8, 9), (10, 11)]:
+            tmp = seq[:, l_i, :].copy()
+            seq[:, l_i, :] = seq[:, r_i, :]
+            seq[:, r_i, :] = tmp
+
+        # 2. Pagpalitin ang Left Hand (12:33) at Right Hand (33:54)
+        lh_copy = seq[:, 12:33, :].copy()
+        seq[:, 12:33, :] = seq[:, 33:54, :]
+        seq[:, 33:54, :] = lh_copy
+
+        return seq.reshape(NUM_FRAMES, RAW_FEATURES)
+
+    def __getitem__(self, idx):
+        x = np.load(self.paths[idx]).astype(np.float32)
+        x = self.normalize_sequence(x)
+
+        if self.augment:
+            # 1. Anatomical Two-Hand Mirroring (50% chance)
+            if random.random() < 0.5:
+                x = self.mirror_two_hands(x)
+
+            # 2. Temporal Speed Warping (stretch/compress sequence speed)
+            if random.random() < 0.5:
+                warp_len = random.randint(26, 38)
+                src_idx = np.linspace(0, NUM_FRAMES - 1, warp_len)
+                dst_idx = np.linspace(0, warp_len - 1, NUM_FRAMES)
+                warped = np.zeros_like(x)
+                for f in range(RAW_FEATURES):
+                    interp_vals = np.interp(src_idx, np.arange(NUM_FRAMES), x[:, f])
+                    warped[:, f] = np.interp(dst_idx, np.arange(warp_len), interp_vals)
+                x = warped
+
+            # 3. Random Scale, 2D Rotation & Shift (preserves hand geometry)
+            scale = random.uniform(0.90, 1.10)
+            angle = np.deg2rad(random.uniform(-10.0, 10.0))
+            cos_a, sin_a = np.cos(angle), np.sin(angle)
+            shift = np.random.normal(0, 0.015, size=(1, 1, 3)).astype(np.float32)
+
+            seq = x.reshape(NUM_FRAMES, NUM_LANDMARKS, 3)
+            mask = (np.abs(seq).sum(axis=-1, keepdims=True) > 0)
+            rx = seq[:, :, 0:1] * cos_a - seq[:, :, 1:2] * sin_a
+            ry = seq[:, :, 0:1] * sin_a + seq[:, :, 1:2] * cos_a
+            seq_rot = np.concatenate([rx, ry, seq[:, :, 2:3]], axis=-1)
+            seq = np.where(mask, seq_rot * scale + shift, 0.0)
+            x = seq.reshape(NUM_FRAMES, RAW_FEATURES)
+
+            # 4. Random Single-Frame Dropout
+            if random.random() < 0.25:
+                drop_idx = random.randint(0, NUM_FRAMES - 1)
+                x[drop_idx] = 0.0
+
+        # Velocity / Motion Features (Δx, Δy, Δz) -> [32, 534]
+        vel = np.diff(x, axis=0, prepend=x[0:1])
+        x_combined = np.concatenate([x, vel], axis=-1).astype(np.float32)
+
+        return torch.from_numpy(x_combined), torch.tensor(self.labels[idx], dtype=torch.long)
+
+
+class MultiScaleCNNStem(nn.Module):
+    """Multi-Scale 1D CNN Feature Extractor para sa mabilis at mabagal na kumpas ng dalawang kamay"""
+    def __init__(self, in_features, d_model, dropout=0.15):
+        super().__init__()
+        half_d = d_model // 2
+        self.conv_short = nn.Conv1d(in_features, half_d, kernel_size=3, padding=1)
+        self.conv_long = nn.Conv1d(in_features, d_model - half_d, kernel_size=7, padding=3)
+        self.norm = nn.LayerNorm(d_model)
+        self.act = nn.SiLU()
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, x):
+        # x: (B, T, F) -> (B, F, T)
+        xt = x.transpose(1, 2)
+        c1 = self.conv_short(xt)
+        c2 = self.conv_long(xt)
+        out = torch.cat([c1, c2], dim=1).transpose(1, 2)
+        return self.drop(self.act(self.norm(out)))
+
+
+class ConformerConvModule(nn.Module):
+    def __init__(self, d_model, kernel_size=7, dropout=0.15):
+        super().__init__()
+        self.layer_norm = nn.LayerNorm(d_model)
+        self.pointwise_conv1 = nn.Conv1d(d_model, 2 * d_model, kernel_size=1)
+        self.glu = nn.GLU(dim=1)
+        self.depthwise_conv = nn.Conv1d(
+            d_model, d_model, kernel_size=kernel_size,
+            padding=(kernel_size - 1) // 2, groups=d_model
+        )
+        self.batch_norm = nn.BatchNorm1d(d_model)
+        self.activation = nn.SiLU()
+        self.pointwise_conv2 = nn.Conv1d(d_model, d_model, kernel_size=1)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x):
+        x = self.layer_norm(x).transpose(1, 2)
+        x = self.glu(self.pointwise_conv1(x))
+        x = self.depthwise_conv(x)
+        x = self.activation(self.batch_norm(x))
+        x = self.dropout(self.pointwise_conv2(x))
+        return x.transpose(1, 2)
+
+
+class ConformerBlock(nn.Module):
+    def __init__(self, d_model=256, n_heads=4, ff_expansion=4, kernel_size=7, dropout=0.15):
+        super().__init__()
+        self.ff1_norm = nn.LayerNorm(d_model)
+        self.ff1 = nn.Sequential(
+            nn.Linear(d_model, d_model * ff_expansion),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(d_model * ff_expansion, d_model),
+            nn.Dropout(dropout)
+        )
+        self.attn_norm = nn.LayerNorm(d_model)
+        self.self_attn = nn.MultiheadAttention(d_model, n_heads, dropout=dropout, batch_first=True)
+        self.attn_dropout = nn.Dropout(dropout)
+
+        self.conv_module = ConformerConvModule(d_model, kernel_size=kernel_size, dropout=dropout)
+
+        self.ff2_norm = nn.LayerNorm(d_model)
+        self.ff2 = nn.Sequential(
+            nn.Linear(d_model, d_model * ff_expansion),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(d_model * ff_expansion, d_model),
+            nn.Dropout(dropout)
+        )
+        self.final_norm = nn.LayerNorm(d_model)
+
+    def forward(self, x):
+        x = x + 0.5 * self.ff1(self.ff1_norm(x))
+        normed = self.attn_norm(x)
+        attn_out, _ = self.self_attn(normed, normed, normed)
+        x = x + self.attn_dropout(attn_out)
+        x = x + self.conv_module(x)
+        x = x + 0.5 * self.ff2(self.ff2_norm(x))
+        return self.final_norm(x)
+
+
+class ASLCNNConformerModel(nn.Module):
+    def __init__(self, in_features=534, num_frames=32, d_model=256, num_layers=4, n_heads=4, num_classes=150, dropout=0.15):
+        super().__init__()
+        self.cnn_stem = MultiScaleCNNStem(in_features, d_model, dropout=dropout)
+        self.pos_embedding = nn.Parameter(torch.randn(1, num_frames, d_model) * 0.02)
+        self.blocks = nn.ModuleList([
+            ConformerBlock(d_model=d_model, n_heads=n_heads, dropout=dropout)
+            for _ in range(num_layers)
+        ])
+        self.attn_pool = nn.Linear(d_model, 1)
+        self.classifier = nn.Sequential(
+            nn.LayerNorm(d_model),
+            nn.Linear(d_model, num_classes)
+        )
+
+    def forward(self, x):
+        x = self.cnn_stem(x) + self.pos_embedding
+        for block in self.blocks:
+            x = block(x)
+        # Attention Pooling upang bigyang-diin ang peak frames ng sign
+        weights = F.softmax(self.attn_pool(x), dim=1)
+        x = (x * weights).sum(dim=1)
+        return self.classifier(x)
+---CELL---
+# CELL 5: Train & Evaluate (Top-1, Top-5, Precision, Recall & F1-Score)
+train_df, val_df = train_test_split(
+    df_filtered,
+    test_size=0.15,
+    stratify=df_filtered['class_idx'],
+    random_state=SEED
+)
+
+train_loader = DataLoader(SignLandmarkDataset(train_df, augment=True), batch_size=64, shuffle=True, num_workers=2, pin_memory=True)
+val_loader = DataLoader(SignLandmarkDataset(val_df, augment=False), batch_size=64, shuffle=False, num_workers=2, pin_memory=True)
+
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+print(f"Training on: {device} | Train Samples: {len(train_df)} | Val Samples: {len(val_df)} | Classes: {NUM_CLASSES}")
+
+EPOCHS = 80
+model = ASLCNNConformerModel(
+    in_features=IN_FEATURES,
+    num_frames=NUM_FRAMES,
+    d_model=256,
+    num_layers=4,
+    n_heads=4,
+    num_classes=NUM_CLASSES,
+    dropout=0.15
+).to(device)
+
+criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
+optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-2)
+scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=EPOCHS, eta_min=1e-5)
+
+best_val_f1 = 0.0
+best_val_acc = 0.0
+BEST_CKPT = '/kaggle/working/best_asl_citizen_150.pt'
+
+for epoch in range(1, EPOCHS + 1):
+    model.train()
+    train_loss, train_correct, train_total = 0.0, 0, 0
+
+    for x, y in train_loader:
+        x, y = x.to(device), y.to(device)
+        optimizer.zero_grad()
+        logits = model(x)
+        loss = criterion(logits, y)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+
+        train_loss += loss.item() * y.size(0)
+        train_correct += (logits.argmax(dim=1) == y).sum().item()
+        train_total += y.size(0)
+
+    scheduler.step()
+
+    model.eval()
+    val_correct, val_top5, val_total = 0, 0, 0
+    all_preds, all_targets = [], []
+
+    with torch.no_grad():
+        for x, y in val_loader:
+            x, y = x.to(device), y.to(device)
+            logits = model(x)
+            preds = logits.argmax(dim=1)
+            val_correct += (preds == y).sum().item()
+            top5_preds = logits.topk(5, dim=1).indices
+            val_top5 += (top5_preds == y.unsqueeze(1)).any(dim=1).sum().item()
+            val_total += y.size(0)
+            all_preds.extend(preds.cpu().numpy())
+            all_targets.extend(y.cpu().numpy())
+
+    val_acc = val_correct / val_total
+    val_top5_acc = val_top5 / val_total
+    macro_f1 = f1_score(all_targets, all_preds, average='macro', zero_division=0)
+    weighted_f1 = f1_score(all_targets, all_preds, average='weighted', zero_division=0)
+
+    if macro_f1 > best_val_f1:
+        best_val_f1 = macro_f1
+        best_val_acc = val_acc
+        torch.save(model.state_dict(), BEST_CKPT)
+
+    if epoch % 5 == 0 or epoch == 1:
+        print(
+            f"Epoch {epoch:02d}/{EPOCHS} | "
+            f"Loss: {train_loss/train_total:.4f} | "
+            f"Train Acc: {train_correct/train_total:.2%} | "
+            f"Val Top-1: {val_acc:.2%} | Val Top-5: {val_top5_acc:.2%} | "
+            f"Macro F1: {macro_f1:.4f} | Weighted F1: {weighted_f1:.4f}"
+        )
+
+# Final Evaluation gamit ang pinakamataas na checkpoint
+model.load_state_dict(torch.load(BEST_CKPT, map_location=device))
+model.eval()
+final_preds, final_targets = [], []
+with torch.no_grad():
+    for x, y in val_loader:
+        x = x.to(device)
+        final_preds.extend(model(x).argmax(dim=1).cpu().numpy())
+        final_targets.extend(y.numpy())
+
+final_macro_f1 = f1_score(final_targets, final_preds, average='macro', zero_division=0)
+final_weighted_f1 = f1_score(final_targets, final_preds, average='weighted', zero_division=0)
+final_prec = precision_score(final_targets, final_preds, average='macro', zero_division=0)
+final_rec = recall_score(final_targets, final_preds, average='macro', zero_division=0)
+
+metrics_summary = {
+    "best_val_top1_accuracy": round(float(best_val_acc), 4),
+    "macro_precision": round(float(final_prec), 4),
+    "macro_recall": round(float(final_rec), 4),
+    "macro_f1_score": round(float(final_macro_f1), 4),
+    "weighted_f1_score": round(float(final_weighted_f1), 4)
+}
+with open('/kaggle/working/evaluation_metrics.json', 'w') as f:
+    json.dump(metrics_summary, f, indent=2)
+
+print("\n================ CAPSTONE MODEL EVALUATION ================")
+print(f"Best Validation Top-1 Accuracy : {best_val_acc:.2%}")
+print(f"Macro Precision                : {final_prec:.4f}")
+print(f"Macro Recall                   : {final_rec:.4f}")
+print(f"Macro F1-Score                 : {final_macro_f1:.4f}")
+print(f"Weighted F1-Score              : {final_weighted_f1:.4f}")
+print("===========================================================")
+---CELL---
+# CELL 6: Export Android PyTorch Mobile (.ptl) + Automatic ZIP Download
+from typing import List
+
+class AndroidInferenceWrapper(nn.Module):
+    def __init__(self, core_model: nn.Module, labels_list: List[str]):
+        super().__init__()
+        self.core_model = core_model
+        self.labels = labels_list
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        logits = self.core_model(x)
+        return F.softmax(logits, dim=-1)
+
+    @torch.jit.export
+    def get_labels(self) -> List[str]:
+        return self.labels
+
+with open('/kaggle/working/labels.json', 'r', encoding='utf-8') as f:
+    saved_labels = json.load(f)
+
+best_model = ASLCNNConformerModel(
+    in_features=IN_FEATURES,
+    num_frames=NUM_FRAMES,
+    d_model=256,
+    num_layers=4,
+    n_heads=4,
+    num_classes=NUM_CLASSES,
+    dropout=0.0
+)
+best_model.load_state_dict(torch.load(BEST_CKPT, map_location='cpu'))
+best_model.eval()
+
+wrapper = AndroidInferenceWrapper(best_model, saved_labels['labels']).eval()
+
+if hasattr(torch.backends, 'mha') and hasattr(torch.backends.mha, 'set_fastpath_enabled'):
+    torch.backends.mha.set_fastpath_enabled(False)
+
+dummy_input = torch.randn(1, NUM_FRAMES, IN_FEATURES, dtype=torch.float32)
+with torch.no_grad():
+    traced_model = torch.jit.trace(wrapper, dummy_input, check_trace=False)
+    optimized_mobile_model = optimize_for_mobile(traced_model, preserved_methods=['get_labels'])
+
+PTL_OUTPUT_PATH = '/kaggle/working/asl_citizen_150_model.ptl'
+optimized_mobile_model._save_for_lite_interpreter(PTL_OUTPUT_PATH)
+
+with torch.no_grad():
+    test_probs = traced_model(dummy_input)
+    pred_idx = int(test_probs.argmax(dim=-1).item())
+
+print("=== ANDROID STUDIO EXPORT VERIFICATION ===")
+print(f"Model File       : {PTL_OUTPUT_PATH} ({os.path.getsize(PTL_OUTPUT_PATH)/1e6:.2f} MB)")
+print(f"Labels File      : /kaggle/working/labels.json ({len(saved_labels['labels'])} classes)")
+print(f"Metrics File     : /kaggle/working/evaluation_metrics.json")
+print(f"Input Tensor     : (1, {NUM_FRAMES}, {IN_FEATURES})")
+print(f"Output Tensor    : {tuple(test_probs.shape)} -> Sample: '{saved_labels['idx2label'][str(pred_idx)]}'")
+
+# I-bundle lahat sa iisang ZIP file at i-trigger ang automatic browser download
+ZIP_PATH = '/kaggle/working/asl_citizen_150_android_bundle.zip'
+with zipfile.ZipFile(ZIP_PATH, 'w', zipfile.ZIP_DEFLATED) as zf:
+    zf.write(PTL_OUTPUT_PATH, arcname='asl_citizen_150_model.ptl')
+    zf.write('/kaggle/working/labels.json', arcname='labels.json')
+    zf.write('/kaggle/working/evaluation_metrics.json', arcname='evaluation_metrics.json')
+
+display(HTML('''
+<div style="padding: 14px; background: #e8f5e9; border: 2px solid #2e7d32; border-radius: 8px; margin-top: 12px;">
+  <p style="margin: 0 0 8px 0; font-size: 16px; font-weight: bold; color: #1b5e20;">
+    Tapos na ang Training at Android Export (150 ASL Citizen Classes)!
+  </p>
+  <a id="auto_dl_btn" href="asl_citizen_150_android_bundle.zip" download="asl_citizen_150_android_bundle.zip"
+     style="display: inline-block; padding: 10px 18px; background: #2e7d32; color: #ffffff; text-decoration: none; font-weight: bold; border-radius: 6px;">
+     I-download ang Android Model + Labels (.zip)
+  </a>
+</div>
+<script>
+  setTimeout(function() {
+    var btn = document.getElementById('auto_dl_btn');
+    if (btn) { btn.click(); }
+  }, 1500);
+</script>
+'''))

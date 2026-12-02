@@ -497,6 +497,12 @@ public class ProfilePage extends BaseFragment {
                     if (success) {
                         // Update successful - set the new username
                         usernameTextView.setText(newUsername);
+                        if (getContext() != null) {
+                            getContext().getSharedPreferences("AuthPrefs", android.content.Context.MODE_PRIVATE)
+                                    .edit()
+                                    .putString("saved_username", newUsername)
+                                    .apply();
+                        }
                         android.widget.Toast.makeText(requireContext(), "Username updated successfully", android.widget.Toast.LENGTH_SHORT).show();
 
                         // Clear the flag after a short delay to allow profile to sync
@@ -640,30 +646,43 @@ public class ProfilePage extends BaseFragment {
 
 
     private void updateProfileDisplay(ProgressViewModel.UserProfile profile) {
+        String usernameToDisplay = null;
+        String emailToDisplay = null;
+
         if (profile != null) {
-            // Update username (only if not currently updating)
-            if (usernameTextView != null && !isUpdatingUsername) {
-                usernameTextView.setText(profile.getUsername());
-                usernameTextView.setClickable(true);
-                Log.d("ProfilePage", "Displaying username: " + profile.getUsername());
+            if (profile.getUsername() != null && !profile.getUsername().isEmpty() && !profile.getUsername().equalsIgnoreCase("User")) {
+                usernameToDisplay = profile.getUsername();
             }
-
-            // UPDATE: Set the user's email from profile
-            if (userEmail != null && profile.getEmail() != null) {
-                userEmail.setText(profile.getEmail());
-                Log.d("ProfilePage", "Displaying email: " + profile.getEmail());
-            } else if (userEmail != null) {
-                userEmail.setText("user@example.com");
+            if (profile.getEmail() != null && !profile.getEmail().isEmpty() && !profile.getEmail().equalsIgnoreCase("user@example.com")) {
+                emailToDisplay = profile.getEmail();
             }
+        }
 
-        } else if (usernameTextView != null && !isUpdatingUsername) {
-            // Fallback if profile is null and not updating
-            usernameTextView.setText("User");
+        if (usernameToDisplay == null || usernameToDisplay.isEmpty() || usernameToDisplay.equalsIgnoreCase("User")) {
+            if (getContext() != null) {
+                android.content.SharedPreferences prefs = getContext().getSharedPreferences("AuthPrefs", Context.MODE_PRIVATE);
+                usernameToDisplay = prefs.getString("saved_username", "User");
+            } else {
+                usernameToDisplay = "User";
+            }
+        }
+
+        if (emailToDisplay == null || emailToDisplay.isEmpty() || emailToDisplay.equalsIgnoreCase("user@example.com")) {
+            if (getContext() != null) {
+                android.content.SharedPreferences prefs = getContext().getSharedPreferences("AuthPrefs", Context.MODE_PRIVATE);
+                emailToDisplay = prefs.getString("saved_email", "user@example.com");
+            } else {
+                emailToDisplay = "user@example.com";
+            }
+        }
+
+        if (usernameTextView != null && !isUpdatingUsername) {
+            usernameTextView.setText(usernameToDisplay);
             usernameTextView.setClickable(true);
-            if (userEmail != null) {
-                userEmail.setText("user@example.com");
-            }
-            Log.d("ProfilePage", "Using fallback user data");
+        }
+
+        if (userEmail != null) {
+            userEmail.setText(emailToDisplay);
         }
     }
 

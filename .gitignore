@@ -20,3 +20,8 @@ local.properties
 **/build/
 local.properties
 
+# Alternate build output directories (custom buildDir)
+/build_app/
+/build_final/
+/build_out/
+

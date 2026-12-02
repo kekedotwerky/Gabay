@@ -375,6 +375,8 @@ public class SignUpPage extends Fragment {
         displayName = sanitizeInput(displayName);
         email = sanitizeInput(email);
 
+        final String registeredDisplayName = displayName;
+        final String registeredEmail = email;
         setLoadingState(true);
 
         SupabaseHelper.signUp(displayName, email, password, new Callback() {
@@ -403,7 +405,7 @@ public class SignUpPage extends Fragment {
                     setLoadingState(false);
 
                     if (response.isSuccessful()) {
-                        handleSuccessfulSignUp(responseBody);
+                        handleSuccessfulSignUp(responseBody, registeredDisplayName, registeredEmail);
                     } else {
                         handleSignUpError(responseCode, responseBody);
                     }
@@ -412,8 +414,20 @@ public class SignUpPage extends Fragment {
         });
     }
 
-    private void handleSuccessfulSignUp(String responseBody) {
+    private void handleSuccessfulSignUp(String responseBody, String registeredUsername, String registeredEmail) {
         try {
+            if (getContext() != null) {
+                android.content.SharedPreferences prefs = getContext().getSharedPreferences("AuthPrefs", android.content.Context.MODE_PRIVATE);
+                android.content.SharedPreferences.Editor editor = prefs.edit();
+                if (registeredUsername != null && !registeredUsername.isEmpty()) {
+                    editor.putString("saved_username", registeredUsername);
+                }
+                if (registeredEmail != null && !registeredEmail.isEmpty()) {
+                    editor.putString("saved_email", registeredEmail);
+                }
+                editor.apply();
+            }
+
             JSONObject jsonResponse = new JSONObject(responseBody);
             JSONObject user = jsonResponse.optJSONObject("user");
 

@@ -276,28 +276,30 @@ public class SupabaseJavaService {
     private static String extractDisplayNameFromMetadata(JSONObject userData) throws JSONException {
         String name = null;
 
-        // Check user_metadata for display_name (this is what you stored during signup)
-        if (userData.has("user_metadata")) {
+        if (userData.has("user_metadata") && !userData.isNull("user_metadata")) {
             JSONObject metadata = userData.getJSONObject("user_metadata");
             Log.d("SupabaseDebug", "User metadata: " + metadata.toString());
 
-            if (metadata.has("display_name") && !metadata.isNull("display_name")) {
-                name = metadata.getString("display_name");
-                Log.d("SupabaseDebug", "Found display_name in metadata: " + name);
+            if (metadata.has("display_name") && !metadata.isNull("display_name") && !metadata.getString("display_name").trim().isEmpty()) {
+                name = metadata.getString("display_name").trim();
+            } else if (metadata.has("name") && !metadata.isNull("name") && !metadata.getString("name").trim().isEmpty()) {
+                name = metadata.getString("name").trim();
+            } else if (metadata.has("username") && !metadata.isNull("username") && !metadata.getString("username").trim().isEmpty()) {
+                name = metadata.getString("username").trim();
             }
         }
 
-        // Fallback: If no display_name found, use email username
-        if ((name == null || name.isEmpty()) && userData.has("email") && !userData.isNull("email")) {
-            String email = userData.getString("email");
-            name = email.split("@")[0]; // Use part before @ as fallback
-            Log.d("SupabaseDebug", "Using email-based name: " + name);
+        if ((name == null || name.isEmpty()) && userData.has("display_name") && !userData.isNull("display_name")) {
+            name = userData.getString("display_name").trim();
         }
 
-        // Final fallback
+        if ((name == null || name.isEmpty()) && userData.has("email") && !userData.isNull("email")) {
+            String email = userData.getString("email");
+            name = email.split("@")[0];
+        }
+
         if (name == null || name.isEmpty()) {
             name = "User";
-            Log.d("SupabaseDebug", "Using default name: User");
         }
 
         return name;
@@ -830,6 +832,50 @@ public class SupabaseJavaService {
         return userId;
     }
 
+    public static String getEmailByUsername(String username) {
+        if (username == null || username.trim().isEmpty()) return null;
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicReference<String> emailRef = new AtomicReference<>(null);
+
+        try {
+            String url = REST_URL + "/user_profiles?username=eq." + username.trim() + "&select=email";
+            Request request = new Request.Builder()
+                    .url(url)
+                    .addHeader("apikey", SUPABASE_API_KEY)
+                    .addHeader("Authorization", "Bearer " + SUPABASE_API_KEY)
+                    .get()
+                    .build();
+
+            client.newCall(request).enqueue(new Callback() {
+                @Override
+                public void onFailure(Call call, IOException e) {
+                    latch.countDown();
+                }
+
+                @Override
+                public void onResponse(Call call, Response response) throws IOException {
+                    if (response.isSuccessful()) {
+                        try {
+                            String responseBody = response.body().string();
+                            JSONArray jsonArray = new JSONArray(responseBody);
+                            if (jsonArray.length() > 0) {
+                                JSONObject obj = jsonArray.getJSONObject(0);
+                                emailRef.set(obj.optString("email", null));
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    latch.countDown();
+                }
+            });
+
+            latch.await(5, TimeUnit.SECONDS);
+            return emailRef.get();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     public static boolean createUserProfile(String username) {
         if (!isAuthenticated()) {
             Log.e("SupabaseService", "User not authenticated");
@@ -842,6 +888,10 @@ public class SupabaseJavaService {
             JSONObject json = new JSONObject();
             json.put("id", userId);
             json.put("username", username);
+            String userEmail = getAuthUserEmail();
+            if (userEmail != null && !userEmail.isEmpty()) {
+                json.put("email", userEmail);
+            }
             json.put("total_chapters_completed", 0);
             json.put("total_quizzes_passed", 0);
             

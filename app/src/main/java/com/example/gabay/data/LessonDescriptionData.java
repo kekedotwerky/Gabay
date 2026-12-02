@@ -17,7 +17,7 @@ public class LessonDescriptionData {
 
     // MODIFIED: All arrays now use R.string references
 
-    // Chapter 1 - FSL alphabet
+    // Chapter 1 - ASL alphabet
     public static final LessonDescription[] CHAPTER1 = new LessonDescription[]{
             new LessonDescription(R.string.lesson_letter_a, R.string.lesson_alphabet_desc_a),
             new LessonDescription(R.string.lesson_letter_b, R.string.lesson_alphabet_desc_b),

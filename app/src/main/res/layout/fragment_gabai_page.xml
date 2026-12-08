@@ -5,106 +5,170 @@
     android:id="@+id/main"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0B132B"
+    android:background="#090D16"
     tools:context=".fragments.pages.GabAIPage">
 
-    <!-- Top Header: Mode Indicator & Instructions -->
-    <TextView
-        android:id="@+id/modelIndicatorText"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="20dp"
-        android:fontFamily="@font/nunito_extrabold"
-        android:text="Basic Words Mode"
-        android:textColor="#FFFFFF"
-        android:textSize="20sp"
+    <!-- Live Fullscreen Camera Preview Background -->
+    <androidx.camera.view.PreviewView
+        android:id="@+id/cameraPreview"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="#090D16"
+        android:keepScreenOn="true"
+        app:implementationMode="compatible"
+        app:scaleType="fitCenter"
+        app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <TextView
-        android:id="@+id/instructionText"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:fontFamily="@font/nunito_bold"
-        android:text="Place your hands in view and perform a basic sign"
-        android:textColor="#94A3B8"
-        android:textSize="13sp"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/modelIndicatorText" />
-
-    <!-- Camera Container Card with Neon Border -->
-    <androidx.cardview.widget.CardView
-        android:id="@+id/cameraCardContainer"
+    <!-- Neon Cyan Skeleton Landmark Overlay -->
+    <com.example.gabay.utils.LandmarkOverlayView
+        android:id="@+id/landmarkOverlay"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginStart="16dp"
-        android:layout_marginTop="12dp"
-        android:layout_marginEnd="16dp"
-        android:layout_marginBottom="12dp"
-        app:cardBackgroundColor="#0B132B"
-        app:cardCornerRadius="20dp"
-        app:cardElevation="6dp"
-        app:layout_constraintBottom_toTopOf="@+id/predictionCardView"
+        app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/instructionText">
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- TOP FLOATING CARD (Mode, Status Chips, Technical Stats) -->
+    <androidx.cardview.widget.CardView
+        android:id="@+id/topCard"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="14dp"
+        android:layout_marginTop="14dp"
+        android:layout_marginEnd="14dp"
+        app:cardBackgroundColor="#F20F172A"
+        app:cardCornerRadius="22dp"
+        app:cardElevation="8dp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
 
         <androidx.constraintlayout.widget.ConstraintLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent">
+            android:layout_height="wrap_content"
+            android:padding="16dp">
 
-            <!-- Live Camera Preview Background -->
-            <androidx.camera.view.PreviewView
-                android:id="@+id/cameraPreview"
+            <!-- Mode Indicator Title -->
+            <TextView
+                android:id="@+id/modelIndicatorText"
                 android:layout_width="0dp"
-                android:layout_height="0dp"
-                app:scaleType="fillCenter"
-                app:layout_constraintBottom_toBottomOf="parent"
-                app:layout_constraintEnd_toEndOf="parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="@font/nunito_extrabold"
+                android:text="Basic Words Mode"
+                android:textColor="#FFFFFF"
+                android:textSize="22sp"
+                app:layout_constraintEnd_toStartOf="@+id/switchCameraButton"
                 app:layout_constraintStart_toStartOf="parent"
                 app:layout_constraintTop_toTopOf="parent" />
 
-            <!-- Neon Cyan Skeleton Landmark Overlay -->
-            <com.example.gabay.utils.LandmarkOverlayView
-                android:id="@+id/landmarkOverlay"
-                android:layout_width="0dp"
-                android:layout_height="0dp"
-                app:layout_constraintBottom_toBottomOf="parent"
-                app:layout_constraintEnd_toEndOf="parent"
-                app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintTop_toTopOf="parent" />
-
-            <!-- Switch Camera Button (Inside top-right of camera frame) -->
+            <!-- Camera Switch Button -->
             <ImageButton
                 android:id="@+id/switchCameraButton"
-                android:layout_width="40dp"
-                android:layout_height="40dp"
-                android:layout_marginTop="12dp"
-                android:layout_marginEnd="12dp"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
                 android:background="@drawable/circle_btn"
-                android:backgroundTint="#1F2937"
+                android:backgroundTint="#1E293B"
                 android:contentDescription="Switch Camera"
-                android:src="@drawable/ic_camera_switch"
+                android:padding="8dp"
+                android:src="@drawable/ic_refresh"
                 app:layout_constraintEnd_toEndOf="parent"
                 app:layout_constraintTop_toTopOf="parent"
                 app:tint="#FFFFFF" />
 
+            <!-- Instruction Subtitle -->
+            <TextView
+                android:id="@+id/instructionText"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:fontFamily="@font/nunito_bold"
+                android:text="Place your hands in view and perform a basic sign"
+                android:textColor="#10B981"
+                android:textSize="13sp"
+                app:layout_constraintEnd_toStartOf="@+id/switchCameraButton"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@+id/modelIndicatorText" />
+
+            <!-- Status Chips Row -->
+            <LinearLayout
+                android:id="@+id/chipsRow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@+id/instructionText">
+
+                <TextView
+                    android:id="@+id/handStatusChip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_chip_no_hand"
+                    android:fontFamily="@font/nunito_bold"
+                    android:paddingHorizontal="14dp"
+                    android:paddingVertical="5dp"
+                    android:text="NO HAND"
+                    android:textColor="#10B981"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/cameraFacingChip"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_chip_dark"
+                    android:fontFamily="@font/nunito_bold"
+                    android:paddingHorizontal="14dp"
+                    android:paddingVertical="5dp"
+                    android:text="FRONT CAMERA"
+                    android:textColor="#94A3B8"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <!-- Horizontal Divider -->
+            <View
+                android:id="@+id/dividerLine"
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_marginTop="12dp"
+                android:background="#1E293B"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@+id/chipsRow" />
+
+            <!-- Technical Stats Footer -->
+            <TextView
+                android:id="@+id/techStatsText"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:fontFamily="@font/nunito_semibold"
+                android:text="Sequence Buffer: 30 Frames | Latency: 2.08 ms | Threshold: >65%"
+                android:textColor="#64748B"
+                android:textSize="11sp"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@+id/dividerLine" />
+
         </androidx.constraintlayout.widget.ConstraintLayout>
     </androidx.cardview.widget.CardView>
 
-    <!-- Bottom Current Prediction Card (DETECTED) -->
+
+    <!-- MIDDLE FLOATING CARD (CURRENT SIGN & ALTERNATIVE PREDICTIONS) -->
     <androidx.cardview.widget.CardView
         android:id="@+id/predictionCardView"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="16dp"
-        android:layout_marginEnd="16dp"
-        android:layout_marginBottom="8dp"
-        app:cardBackgroundColor="#1E293B"
-        app:cardCornerRadius="16dp"
+        android:layout_marginStart="14dp"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="10dp"
+        app:cardBackgroundColor="#F20F172A"
+        app:cardCornerRadius="20dp"
         app:cardElevation="8dp"
         app:layout_constraintBottom_toTopOf="@+id/sentenceCard"
         app:layout_constraintEnd_toEndOf="parent"
@@ -113,57 +177,129 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="14dp">
+            android:orientation="vertical"
+            android:padding="16dp">
 
+            <!-- Header Row: Green Dot, Title & Add to Sentence Button -->
             <LinearLayout
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:orientation="vertical">
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <View
+                    android:id="@+id/currentSignDot"
+                    android:layout_width="10dp"
+                    android:layout_height="10dp"
+                    android:background="@drawable/circle_btn"
+                    android:backgroundTint="#84CC16" />
 
                 <TextView
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:fontFamily="@font/nunito_bold"
-                    android:text="DETECTED"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:fontFamily="@font/nunito_extrabold"
+                    android:letterSpacing="0.05"
+                    android:text="CURRENT SIGN"
                     android:textColor="#94A3B8"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/addSentenceButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:backgroundTint="#2563EB"
+                    android:fontFamily="@font/nunito_extrabold"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:paddingHorizontal="14dp"
+                    android:text="+ ADD TO SENTENCE"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
                     android:textSize="11sp"
-                    android:letterSpacing="0.05" />
+                    app:cornerRadius="18dp" />
+            </LinearLayout>
+
+            <!-- Main Prediction Text & Confidence Percentage -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
                 <TextView
                     android:id="@+id/predictionText"
-                    android:layout_width="match_parent"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
                     android:fontFamily="@font/nunito_extrabold"
-                    android:text="PLEASE"
+                    android:singleLine="true"
+                    android:text="Show hand sign..."
                     android:textColor="#FFFFFF"
-                    android:textSize="24sp" />
+                    android:textSize="26sp" />
+
+                <TextView
+                    android:id="@+id/confidenceText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:fontFamily="@font/nunito_extrabold"
+                    android:text="0%"
+                    android:textColor="#10B981"
+                    android:textSize="20sp" />
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/confidenceText"
-                android:layout_width="wrap_content"
+            <!-- Top Alternative Predictions Chips Row -->
+            <LinearLayout
+                android:id="@+id/altPredictionsRow"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:fontFamily="@font/nunito_bold"
-                android:text="Confidence: 87.4%"
-                android:textColor="#22C55E"
-                android:textSize="13sp" />
+                android:layout_marginTop="10dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/altPredictionChip1"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_chip_alt_pred"
+                    android:fontFamily="@font/nunito_bold"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="4dp"
+                    android:text="MORNING (2.1%)"
+                    android:textColor="#93C5FD"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/altPredictionChip2"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_chip_alt_pred"
+                    android:fontFamily="@font/nunito_bold"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="4dp"
+                    android:text="HELLO (1.2%)"
+                    android:textColor="#93C5FD"
+                    android:textSize="11sp" />
+            </LinearLayout>
         </LinearLayout>
     </androidx.cardview.widget.CardView>
 
-    <!-- Sentence Card (SENTENCE) -->
+
+    <!-- BOTTOM FLOATING CARD (SENTENCE BUILDER) -->
     <androidx.cardview.widget.CardView
         android:id="@+id/sentenceCard"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="16dp"
-        android:layout_marginEnd="16dp"
+        android:layout_marginStart="14dp"
+        android:layout_marginEnd="14dp"
         android:layout_marginBottom="12dp"
-        app:cardBackgroundColor="#1E293B"
-        app:cardCornerRadius="16dp"
+        app:cardBackgroundColor="#F20F172A"
+        app:cardCornerRadius="20dp"
         app:cardElevation="8dp"
         app:layout_constraintBottom_toTopOf="@+id/bottomButtonsLayout"
         app:layout_constraintEnd_toEndOf="parent"
@@ -173,88 +309,144 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="14dp">
+            android:padding="16dp">
 
-            <TextView
-                android:layout_width="wrap_content"
+            <!-- Header Row: Sentence Builder & Stats Button -->
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:fontFamily="@font/nunito_bold"
-                android:text="SENTENCE"
-                android:textColor="#94A3B8"
-                android:textSize="11sp"
-                android:letterSpacing="0.05" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="@font/nunito_extrabold"
+                    android:letterSpacing="0.05"
+                    android:text="SENTENCE BUILDER"
+                    android:textColor="#94A3B8"
+                    android:textSize="12sp" />
+
+                <ImageButton
+                    android:id="@+id/historyButton"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Recognition History"
+                    android:src="@drawable/ic_bar_chart"
+                    app:tint="#94A3B8" />
+            </LinearLayout>
+
+            <!-- Formed Sentence Display -->
             <TextView
                 android:id="@+id/formedSentenceText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:ellipsize="marquee"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="12dp"
+                android:ellipsize="end"
                 android:fontFamily="@font/nunito_extrabold"
                 android:hint="Detected words connect here..."
-                android:singleLine="true"
+                android:maxLines="2"
                 android:textColor="#FFFFFF"
                 android:textColorHint="#64748B"
                 android:textSize="18sp" />
 
-            <!-- Action Buttons Row -->
+            <!-- Action Buttons Row (Add, Delete, Clear, Speaker) -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <!-- Add Word Button -->
+                <!-- Add Button -->
                 <Button
                     android:id="@+id/addSpaceButton"
                     android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_marginEnd="6dp"
+                    android:layout_height="44dp"
+                    android:layout_marginEnd="4dp"
                     android:layout_weight="1"
-                    android:background="@drawable/dark_button_bg"
+                    android:backgroundTint="#2563EB"
                     android:fontFamily="@font/nunito_bold"
-                    android:text="+ Add word"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="+ Add"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF"
-                    android:textSize="13sp" />
+                    android:textSize="13sp"
+                    app:cornerRadius="12dp" />
+
+                <!-- Delete Button -->
+                <Button
+                    android:id="@+id/deleteCharButton"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#EF4444"
+                    android:fontFamily="@font/nunito_bold"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:text="Delete"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    app:cornerRadius="12dp"
+                    app:icon="@drawable/ic_delete"
+                    app:iconGravity="textStart"
+                    app:iconPadding="4dp"
+                    app:iconSize="16dp"
+                    app:iconTint="#FFFFFF" />
 
                 <!-- Clear Button -->
                 <Button
                     android:id="@+id/clearSentenceButton"
                     android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_marginEnd="6dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginEnd="4dp"
                     android:layout_weight="1"
-                    android:background="@drawable/dark_button_bg"
+                    android:backgroundTint="#334155"
                     android:fontFamily="@font/nunito_bold"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
                     android:text="Clear"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF"
-                    android:textSize="13sp" />
+                    android:textSize="13sp"
+                    app:cornerRadius="12dp"
+                    app:icon="@drawable/ic_trash"
+                    app:iconGravity="textStart"
+                    app:iconPadding="4dp"
+                    app:iconSize="16dp"
+                    app:iconTint="#FFFFFF" />
 
-                <!-- TTS Sound Button -->
+                <!-- TTS Speaker Button -->
                 <ImageButton
                     android:id="@+id/ttsButton"
                     android:layout_width="44dp"
-                    android:layout_height="42dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="4dp"
                     android:background="@drawable/circle_btn"
-                    android:backgroundTint="#3B82F6"
+                    android:backgroundTint="#2563EB"
                     android:contentDescription="Text to Speech"
+                    android:padding="10dp"
                     android:src="@drawable/ic_soundeffct"
                     app:tint="#FFFFFF" />
             </LinearLayout>
         </LinearLayout>
     </androidx.cardview.widget.CardView>
 
-    <!-- Bottom Buttons Row: Switch Model & Done -->
+
+    <!-- BOTTOM CONTROL BAR (Switch model & Done buttons) -->
     <LinearLayout
         android:id="@+id/bottomButtonsLayout"
         android:layout_width="0dp"
-        android:layout_height="50dp"
-        android:layout_marginStart="16dp"
-        android:layout_marginEnd="16dp"
+        android:layout_height="52dp"
+        android:layout_marginStart="14dp"
+        android:layout_marginEnd="14dp"
         android:layout_marginBottom="16dp"
         android:orientation="horizontal"
         app:layout_constraintBottom_toBottomOf="parent"
@@ -265,33 +457,35 @@
             android:id="@+id/switchModelButton"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_weight="2"
             android:layout_marginEnd="6dp"
-            android:backgroundTint="#3B82F6"
-            android:elevation="10dp"
+            android:layout_weight="2"
+            android:backgroundTint="#2563EB"
+            android:elevation="6dp"
             android:fontFamily="@font/nunito_extrabold"
             android:insetTop="0dp"
             android:insetBottom="0dp"
-            android:text="Switch model to Alphabet"
+            android:text="Switch model to Numbers"
             android:textAllCaps="false"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="14sp"
+            app:cornerRadius="14dp" />
 
         <Button
             android:id="@+id/doneButton"
             android:layout_width="0dp"
             android:layout_height="match_parent"
-            android:layout_weight="1"
             android:layout_marginStart="6dp"
-            android:backgroundTint="#22C55E"
-            android:elevation="10dp"
+            android:layout_weight="1"
+            android:backgroundTint="#10B981"
+            android:elevation="6dp"
             android:fontFamily="@font/nunito_extrabold"
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:text="Done ✓"
             android:textAllCaps="false"
             android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:textSize="14sp"
+            app:cornerRadius="14dp" />
     </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

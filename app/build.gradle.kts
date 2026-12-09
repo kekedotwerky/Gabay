@@ -3,8 +3,6 @@ plugins {
     alias(libs.plugins.kotlin.android)
 }
 
-buildDir = file("$rootDir/build_final")
-
 android {
     namespace = "com.example.gabay"
     compileSdk = 34

@@ -50,6 +50,8 @@ import com.google.mediapipe.tasks.core.BaseOptions;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker;
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult;
+import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarker;
+import com.google.mediapipe.tasks.vision.poselandmarker.PoseLandmarkerResult;
 
 import org.tensorflow.lite.Interpreter;
 
@@ -80,7 +82,6 @@ public class GabAIPage extends Fragment {
     // ------------------------------------------------------------------ views
     private PreviewView cameraPreview;
     private TextView predictionText, modelIndicatorText, instructionText, formedSentenceText, confidenceText;
-    private TextView handStatusChip, cameraFacingChip, techStatsText, altPredictionChip1, altPredictionChip2;
     private ImageButton ttsButton, switchCameraButton, historyButton;
     private Button switchModelButton, addSpaceButton, clearSentenceButton, doneButton, addSentenceButton, deleteCharButton;
     private LandmarkOverlayView landmarkOverlay;
@@ -117,12 +118,12 @@ public class GabAIPage extends Fragment {
     private volatile String lastDetectedLabel = null;
     private long lastAppendTime = 0L;
     private static final long WORD_DUPLICATE_WINDOW_MS = 6000L;
-    private static final long LETTER_DUPLICATE_WINDOW_MS = 2500L;
+    private static final long LETTER_DUPLICATE_WINDOW_MS = 1200L;
 
     // ---------------------------------------------------------- history
     private String lastHistoryLabel = null;
     private long lastHistoryTime = 0L;
-    private static final long HISTORY_COOLDOWN_MS = 2500L;
+    private static final long HISTORY_COOLDOWN_MS = 1200L;
 
     // ---------------------------------------------------------- result display
     private volatile long resultHoldUntil = 0L;
@@ -130,24 +131,21 @@ public class GabAIPage extends Fragment {
 
     // ---------------------------------------------------------- MediaPipe
     private volatile HandLandmarker handLandmarker;
+    private volatile PoseLandmarker poseLandmarker;
 
-    // ---------------------------------------------------------- SENYAS Basic Words (Pure TFLite)
+    // ---------------------------------------------------------- SENYAS Basic Words (50 Classes Conformer TFLite)
     private volatile Interpreter tfliteSenyasBasicWords;
     private volatile String[] senyasLabels;
-    private final ArrayDeque<float[]> senyasFrameHistory = new ArrayDeque<>();
-    private int senyasHandFrames = 0;
     private static final int SENYAS_SEQ_LEN = 30;
-    private static final int SENYAS_FEATURE_DIM = 276;
-    private static final int SENYAS_MIN_HAND_FRAMES = 6;
+    private static final int SENYAS_FEATURE_DIM = 152;
     private static final float SENYAS_CONFIDENCE_THRESHOLD = 0.65f;
-    private static final int[][] SENYAS_BONE_PAIRS = {
-            {0, 1}, {1, 2}, {2, 3}, {3, 4},
-            {0, 5}, {5, 6}, {6, 7}, {7, 8},
-            {0, 9}, {9, 10}, {10, 11}, {11, 12},
-            {0, 13}, {13, 14}, {14, 15}, {15, 16},
-            {0, 17}, {17, 18}, {18, 19}, {19, 20},
-            {5, 9}, {9, 13}, {13, 17}
-    };
+    private static class TimeFeaturePair {
+        final long timeMs;
+        final float[] features;
+        TimeFeaturePair(long t, float[] f) { timeMs = t; features = f; }
+    }
+    private final ArrayDeque<TimeFeaturePair> senyasTimeBuffer = new ArrayDeque<>();
+    private long senyasWindowStartMs = -1L;
 
     // ---------------------------------------------------------- Alphabet
     private volatile Interpreter tfliteFSLAlphabet;
@@ -169,11 +167,20 @@ public class GabAIPage extends Fragment {
     // ---------------------------------------------------------- Numbers
     private volatile Interpreter tfliteNumbers10;
     private final String[] FSL_numbers10_labels = {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"};
-    private static final float CONFIDENCE_THRESHOLD = 0.45f;
+    private static final float NUMBERS_CONFIDENCE_THRESHOLD = 0.55f;
+    private static final float CONFIDENCE_THRESHOLD = 0.50f;
     private static final int STABILITY_WINDOW = 3;
     private static final int REQUIRED_MATCHES = 2;
     private final ArrayDeque<String> recentPredictions = new ArrayDeque<>();
     private int stabilityModelIndex = -1;
+
+    // ---------------------------------------------------------- 1-Second Steady Hold Tracker
+    private static final long STEADY_HOLD_REQUIRED_MS = 1000L;
+    private static final long ACCEPTED_COOLDOWN_MS = 1200L;
+    private volatile String currentHoldLabel = null;
+    private volatile long holdStartTime = 0L;
+    private volatile int holdModelIndex = -1;
+    private volatile long lastAcceptedTime = 0L;
 
     // ---------------------------------------------------------- frame throttle
     private long lastAnalysisTime = 0;
@@ -219,11 +226,6 @@ public class GabAIPage extends Fragment {
         formedSentenceText = root.findViewById(R.id.formedSentenceText);
         addSpaceButton = root.findViewById(R.id.addSpaceButton);
         clearSentenceButton = root.findViewById(R.id.clearSentenceButton);
-        handStatusChip = root.findViewById(R.id.handStatusChip);
-        cameraFacingChip = root.findViewById(R.id.cameraFacingChip);
-        techStatsText = root.findViewById(R.id.techStatsText);
-        altPredictionChip1 = root.findViewById(R.id.altPredictionChip1);
-        altPredictionChip2 = root.findViewById(R.id.altPredictionChip2);
         addSentenceButton = root.findViewById(R.id.addSentenceButton);
         deleteCharButton = root.findViewById(R.id.deleteCharButton);
         historyButton = root.findViewById(R.id.historyButton);
@@ -295,9 +297,17 @@ public class GabAIPage extends Fragment {
             ttsButton.setOnClickListener(v -> {
                 String sentence = getFormedSentence();
                 if (!sentence.isEmpty()) {
-                    speakPrediction(sentence, true);
+                    if (currentModelIndex == 1) {
+                        speakAlphabetSentence(sentence);
+                    } else {
+                        speakPrediction(sentence, true);
+                    }
                 } else if (isValidLabel(lastDetectedLabel)) {
-                    speakPrediction(lastDetectedLabel, true);
+                    if (currentModelIndex == 1) {
+                        speakAlphabetSentence(lastDetectedLabel);
+                    } else {
+                        speakPrediction(lastDetectedLabel, true);
+                    }
                 }
             });
         }
@@ -416,11 +426,6 @@ public class GabAIPage extends Fragment {
         switchModelButton = null;
         doneButton = null;
         switchCameraButton = null;
-        handStatusChip = null;
-        cameraFacingChip = null;
-        techStatsText = null;
-        altPredictionChip1 = null;
-        altPredictionChip2 = null;
         addSentenceButton = null;
         deleteCharButton = null;
         historyButton = null;
@@ -526,19 +531,8 @@ public class GabAIPage extends Fragment {
         currentLensFacing = (currentLensFacing == CameraSelector.LENS_FACING_FRONT)
                 ? CameraSelector.LENS_FACING_BACK
                 : CameraSelector.LENS_FACING_FRONT;
-        updateCameraFacingChip();
         resetDetectionState();
         startCamera();
-    }
-
-    private void updateCameraFacingChip() {
-        if (cameraFacingChip != null) {
-            if (currentLensFacing == CameraSelector.LENS_FACING_FRONT) {
-                cameraFacingChip.setText("FRONT CAMERA");
-            } else {
-                cameraFacingChip.setText("BACK CAMERA");
-            }
-        }
     }
 
     // =====================================================================
@@ -552,7 +546,6 @@ public class GabAIPage extends Fragment {
         Interpreter senyas = null;
         try {
             senyas = new Interpreter(loadModelFile(ctx, "senyas_model.tflite"), options);
-            Log.d(TAG, "SENYAS Basic Words model loaded successfully");
         } catch (Throwable e) {
             Log.e(TAG, "Failed to load senyas_model.tflite: " + e.getMessage(), e);
         }
@@ -560,9 +553,7 @@ public class GabAIPage extends Fragment {
         String[] senyasLabelsList;
         try {
             senyasLabelsList = loadTextLabels(ctx, "senyas_labels.txt");
-            Log.d(TAG, "Loaded " + senyasLabelsList.length + " labels from senyas_labels.txt");
         } catch (Throwable e) {
-            Log.e(TAG, "Failed to load senyas_labels.txt: " + e.getMessage(), e);
             senyasLabelsList = new String[50];
             for (int i = 0; i < 50; i++) senyasLabelsList[i] = String.valueOf(i);
         }
@@ -586,10 +577,11 @@ public class GabAIPage extends Fragment {
 
         final String[] aLabels = loadAlphabetLabels(ctx);
         final HandLandmarker hand = createHandLandmarker(ctx);
+        final PoseLandmarker pose = createPoseLandmarker(ctx);
 
         synchronized (modelLock) {
             if (session != sessionId) {
-                closeModels(senyas, alphabet, numbers, hand);
+                closeModels(senyas, alphabet, numbers, hand, pose);
                 return;
             }
             tfliteSenyasBasicWords = senyas;
@@ -598,6 +590,7 @@ public class GabAIPage extends Fragment {
             tfliteNumbers10 = numbers;
             FSL_alphabet_labels = aLabels;
             handLandmarker = hand;
+            poseLandmarker = pose;
             modelsReady = true;
         }
 
@@ -614,20 +607,37 @@ public class GabAIPage extends Fragment {
     private void releaseModels() {
         synchronized (modelLock) {
             modelsReady = false;
-            closeModels(tfliteSenyasBasicWords, tfliteFSLAlphabet, tfliteNumbers10, handLandmarker);
+            closeModels(tfliteSenyasBasicWords, tfliteFSLAlphabet, tfliteNumbers10, handLandmarker, poseLandmarker);
             tfliteSenyasBasicWords = null;
             tfliteFSLAlphabet = null;
             tfliteNumbers10 = null;
             handLandmarker = null;
+            poseLandmarker = null;
         }
     }
 
     private void closeModels(@Nullable Interpreter senyas, @Nullable Interpreter alphabet, @Nullable Interpreter numbers,
-                             @Nullable HandLandmarker hand) {
+                             @Nullable HandLandmarker hand, @Nullable PoseLandmarker pose) {
         try { if (senyas != null) senyas.close(); } catch (Throwable ignored) { }
         try { if (alphabet != null) alphabet.close(); } catch (Throwable ignored) { }
         try { if (numbers != null) numbers.close(); } catch (Throwable ignored) { }
         try { if (hand != null) hand.close(); } catch (Throwable ignored) { }
+        try { if (pose != null) pose.close(); } catch (Throwable ignored) { }
+    }
+
+    @Nullable
+    private PoseLandmarker createPoseLandmarker(Context ctx) {
+        try {
+            BaseOptions baseOptions = BaseOptions.builder().setModelAssetPath("pose_landmarker_lite.task").build();
+            PoseLandmarker.PoseLandmarkerOptions options = PoseLandmarker.PoseLandmarkerOptions.builder()
+                    .setBaseOptions(baseOptions)
+                    .setRunningMode(RunningMode.IMAGE)
+                    .build();
+            return PoseLandmarker.createFromOptions(ctx, options);
+        } catch (Throwable e) {
+            Log.e(TAG, "Failed to initialize pose detector", e);
+            return null;
+        }
     }
 
     @Nullable
@@ -776,12 +786,14 @@ public class GabAIPage extends Fragment {
                 updateOverlay(Collections.singletonList(handLandmarks), null);
             } else {
                 updateOverlay(null, null);
+                resetSteadyHold();
             }
 
             detectionBitmap = cropHandRegion(rotatedBitmap, handLandmarks);
             if (detectionBitmap == null) {
                 resetStabilityFilter();
-                showStatus("Show hand", "", modelIndex, true);
+                resetSteadyHold();
+                showStatus("Show your hand", "", modelIndex, true);
                 return;
             }
 
@@ -789,19 +801,13 @@ public class GabAIPage extends Fragment {
             float[][] output = new float[1][labels.length];
             model.run(input, output);
 
-            int maxIdx = getMaxIndex(output[0]);
-            float confidence = output[0][maxIdx];
-            boolean confident = confidence >= CONFIDENCE_THRESHOLD;
+            float[] rawOutput = output[0];
+            float[] probs = applySoftmax(rawOutput);
 
-            String candidate = confident ? labels[maxIdx] : "UNKNOWN";
-            String stablePrediction = updateStabilityFilter(candidate, modelIndex);
+            int maxIdx = getMaxIndex(probs);
+            float confidence = probs[maxIdx];
 
-            if (isValidLabel(stablePrediction) && confident) {
-                onLabelAccepted(stablePrediction, confidence, modelIndex);
-            } else {
-                showStatus(confident ? candidate : "UNKNOWN",
-                        String.format(Locale.US, "Confidence: %.1f%%", confidence * 100f), modelIndex, false);
-            }
+            processSteadyHold(labels[maxIdx], confidence, NUMBERS_CONFIDENCE_THRESHOLD, modelIndex);
         } catch (Throwable e) {
             Log.e(TAG, "Numbers prediction failed", e);
             showStatus("Numbers model error", "", modelIndex, true);
@@ -821,6 +827,61 @@ public class GabAIPage extends Fragment {
     private void resetStabilityFilter() {
         recentPredictions.clear();
         stabilityModelIndex = -1;
+    }
+
+    private void resetSteadyHold() {
+        currentHoldLabel = null;
+        holdStartTime = 0L;
+        holdModelIndex = -1;
+    }
+
+    private void processSteadyHold(String candidate, float confidence, float threshold, int modelIndex) {
+        long now = System.currentTimeMillis();
+
+        if (now - lastAcceptedTime < ACCEPTED_COOLDOWN_MS) {
+            runOnUi(() -> {
+                if (predictionText != null) predictionText.setText(candidate);
+                if (confidenceText != null) confidenceText.setText(String.format(Locale.US, "%.0f%%", confidence * 100f));
+                if (instructionText != null) instructionText.setText("Sign accepted ✓");
+            });
+            return;
+        }
+
+        if (confidence < threshold || !isValidLabel(candidate)) {
+            resetSteadyHold();
+            runOnUi(() -> {
+                if (predictionText != null) predictionText.setText(isValidLabel(candidate) ? candidate : "Show hand sign...");
+                if (confidenceText != null) confidenceText.setText(String.format(Locale.US, "%.0f%%", confidence * 100f));
+                if (instructionText != null) instructionText.setText("Hold sign steady for 1.0s...");
+            });
+            return;
+        }
+
+        if (!candidate.equals(currentHoldLabel) || holdModelIndex != modelIndex) {
+            currentHoldLabel = candidate;
+            holdStartTime = now;
+            holdModelIndex = modelIndex;
+        }
+
+        long heldMs = now - holdStartTime;
+        float progressSec = Math.min(1.0f, heldMs / 1000.0f);
+
+        if (heldMs >= STEADY_HOLD_REQUIRED_MS) {
+            lastAcceptedTime = now;
+            resetSteadyHold();
+            onLabelAccepted(candidate, confidence, modelIndex);
+        } else {
+            final String showLabel = candidate;
+            final float showConf = confidence;
+            final float sec = progressSec;
+            runOnUi(() -> {
+                if (predictionText != null) predictionText.setText(showLabel);
+                if (confidenceText != null) confidenceText.setText(String.format(Locale.US, "%.0f%%", showConf * 100f));
+                if (instructionText != null) {
+                    instructionText.setText(String.format(Locale.US, "Hold steady: %.1fs / 1.0s", sec));
+                }
+            });
+        }
     }
 
     private String updateStabilityFilter(String prediction, int modelIndex) {
@@ -891,6 +952,7 @@ public class GabAIPage extends Fragment {
 
             if (handLandmarks == null || handLandmarks.size() < 21) {
                 clearAlphabetHistory();
+                resetSteadyHold();
                 showStatus("Show your hand", "", modelIndex, true);
                 return;
             }
@@ -938,11 +1000,7 @@ public class GabAIPage extends Fragment {
             int maxIdx = getMaxIndex(smoothed);
             float confidence = smoothed[maxIdx];
 
-            if (confidence < ALPHABET_CONFIDENCE_THRESHOLD) {
-                showStatus("UNKNOWN (Unspecified)", "", modelIndex, true);
-            } else {
-                onLabelAccepted(labels[maxIdx], confidence, modelIndex);
-            }
+            processSteadyHold(labels[maxIdx], confidence, ALPHABET_CONFIDENCE_THRESHOLD, modelIndex);
         } catch (Throwable e) {
             Log.e(TAG, "Alphabet prediction failed", e);
             showStatus("Alphabet error", "", modelIndex, true);
@@ -978,268 +1036,6 @@ public class GabAIPage extends Fragment {
             }
             for (int i = 0; i < smoothed.length; i++) smoothed[i] /= count;
             return smoothed;
-        }
-    }
-
-    // ------------------------------------------------------------ Basic Words (SENYAS TFLite)
-    private void analyzeBasicWordsSenyasFrame(ImageProxy imageProxy) {
-        final int modelIndex = 0;
-        final Interpreter model = tfliteSenyasBasicWords;
-        final String[] labels = senyasLabels;
-
-        if (model == null || labels == null || labels.length == 0) {
-            imageProxy.close();
-            showStatus("Basic Words model error", "", modelIndex, true);
-            return;
-        }
-
-        final HandLandmarker hand = handLandmarker;
-        if (hand == null) {
-            imageProxy.close();
-            showStatus("Hand detector unavailable", "", modelIndex, true);
-            return;
-        }
-
-        Bitmap bitmap = null;
-        Bitmap rotatedBitmap = null;
-        MPImage mpImage = null;
-        try {
-            bitmap = toBitmap(imageProxy);
-            if (bitmap == null) return;
-
-            rotatedBitmap = rotateBitmap(bitmap, imageProxy.getImageInfo().getRotationDegrees());
-            mpImage = new BitmapImageBuilder(rotatedBitmap).build();
-
-            List<List<NormalizedLandmark>> handLmsList = null;
-            try {
-                HandLandmarkerResult handResult = hand.detect(mpImage);
-                if (handResult != null && !handResult.landmarks().isEmpty()) {
-                    handLmsList = handResult.landmarks();
-                }
-            } catch (Throwable e) {
-                Log.e(TAG, "Hand detection error: " + e.getMessage());
-            }
-
-            updateOverlay(handLmsList, null);
-
-            boolean handVisible = handLmsList != null && !handLmsList.isEmpty();
-            float[] frameFeatures = extractSenyasFrameFeatures(handLmsList);
-
-            int size = 0;
-            ByteBuffer inputBuffer = null;
-
-            synchronized (senyasFrameHistory) {
-                if (senyasFrameHistory.isEmpty() && !handVisible) {
-                    showStatus("Show your hands", "Waiting for a sign...", modelIndex, false);
-                    return;
-                }
-
-                senyasFrameHistory.addLast(frameFeatures);
-                if (handVisible) senyasHandFrames++;
-
-                size = senyasFrameHistory.size();
-                if (size < SENYAS_SEQ_LEN) {
-                    showStatus(String.format(Locale.US, "Capturing %d / %d", size, SENYAS_SEQ_LEN),
-                            "Hold sign steady...", modelIndex, false);
-                    return;
-                }
-
-                if (senyasHandFrames < SENYAS_MIN_HAND_FRAMES) {
-                    senyasFrameHistory.clear();
-                    senyasHandFrames = 0;
-                    showStatus("Hands not detected", "Try the sign again", modelIndex, true);
-                    return;
-                }
-
-                inputBuffer = ByteBuffer.allocateDirect(1 * SENYAS_SEQ_LEN * SENYAS_FEATURE_DIM * 4);
-                inputBuffer.order(ByteOrder.nativeOrder());
-                for (float[] frame : senyasFrameHistory) {
-                    for (float val : frame) {
-                        inputBuffer.putFloat(val);
-                    }
-                }
-                inputBuffer.rewind();
-
-                senyasFrameHistory.clear();
-                senyasHandFrames = 0;
-            }
-
-            if (inputBuffer == null) return;
-
-            float[][] output = new float[1][labels.length];
-            model.run(inputBuffer, output);
-
-            float[] probs = output[0];
-            int bestIdx = 0;
-            float confidence = probs[0];
-
-            for (int i = 1; i < probs.length; i++) {
-                if (probs[i] > confidence) {
-                    confidence = probs[i];
-                    bestIdx = i;
-                }
-            }
-
-            updateAlternativePredictionChips(probs, labels, bestIdx);
-
-            if (confidence >= SENYAS_CONFIDENCE_THRESHOLD) {
-                onLabelAccepted(labels[bestIdx], confidence, modelIndex);
-            } else {
-                showStatus(
-                        "Hold your sign steady...",
-                        String.format(Locale.US, "Confidence: %.0f%%", confidence * 100f),
-                        modelIndex,
-                        true
-                );
-            }
-        } catch (Throwable e) {
-            Log.e(TAG, "SENYAS Basic Words analysis failed", e);
-            showStatus("Basic Words error", "", modelIndex, true);
-        } finally {
-            closeQuietly(mpImage);
-            if (rotatedBitmap != null && rotatedBitmap != bitmap && !rotatedBitmap.isRecycled()) {
-                rotatedBitmap.recycle();
-            }
-            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
-            imageProxy.close();
-        }
-    }
-
-    private void updateAlternativePredictionChips(float[] probs, String[] labels, int bestIdx) {
-        if (probs == null || labels == null || probs.length < 3) return;
-
-        int alt1 = -1, alt2 = -1;
-        float max1 = -1f, max2 = -1f;
-
-        for (int i = 0; i < probs.length; i++) {
-            if (i == bestIdx) continue;
-            if (probs[i] > max1) {
-                max2 = max1;
-                alt2 = alt1;
-                max1 = probs[i];
-                alt1 = i;
-            } else if (probs[i] > max2) {
-                max2 = probs[i];
-                alt2 = i;
-            }
-        }
-
-        final int idx1 = alt1;
-        final float score1 = max1;
-        final int idx2 = alt2;
-        final float score2 = max2;
-
-        runOnUi(() -> {
-            if (altPredictionChip1 != null && idx1 >= 0 && idx1 < labels.length) {
-                altPredictionChip1.setText(String.format(Locale.US, "%s (%.1f%%)", labels[idx1], score1 * 100f));
-                altPredictionChip1.setVisibility(View.VISIBLE);
-            }
-            if (altPredictionChip2 != null && idx2 >= 0 && idx2 < labels.length) {
-                altPredictionChip2.setText(String.format(Locale.US, "%s (%.1f%%)", labels[idx2], score2 * 100f));
-                altPredictionChip2.setVisibility(View.VISIBLE);
-            }
-        });
-    }
-
-    private float[] extractSenyasFrameFeatures(@Nullable List<List<NormalizedLandmark>> handLandmarksList) {
-        float[] features = new float[SENYAS_FEATURE_DIM];
-
-        if (handLandmarksList == null || handLandmarksList.isEmpty()) {
-            return features;
-        }
-
-        List<NormalizedLandmark> leftHand = null;
-        List<NormalizedLandmark> rightHand = null;
-
-        if (handLandmarksList.size() == 1) {
-            List<NormalizedLandmark> h = handLandmarksList.get(0);
-            if (h != null && !h.isEmpty()) {
-                float wristX = h.get(0).x();
-                if (wristX < 0.5f) {
-                    leftHand = h;
-                } else {
-                    rightHand = h;
-                }
-            }
-        } else if (handLandmarksList.size() >= 2) {
-            List<NormalizedLandmark> h0 = handLandmarksList.get(0);
-            List<NormalizedLandmark> h1 = handLandmarksList.get(1);
-            if (h0 != null && !h0.isEmpty() && h1 != null && !h1.isEmpty()) {
-                if (h0.get(0).x() < h1.get(0).x()) {
-                    leftHand = h0;
-                    rightHand = h1;
-                } else {
-                    leftHand = h1;
-                    rightHand = h0;
-                }
-            }
-        }
-
-        if (leftHand != null && leftHand.size() >= 21) {
-            populateHandFeatures(leftHand, features, 0);
-        }
-        if (rightHand != null && rightHand.size() >= 21) {
-            populateHandFeatures(rightHand, features, 138);
-        }
-
-        return features;
-    }
-
-    private void populateHandFeatures(List<NormalizedLandmark> hand, float[] out, int offset) {
-        NormalizedLandmark wrist = hand.get(0);
-        float wx = wrist.x();
-        float wy = wrist.y();
-        float wz = wrist.z();
-
-        for (int i = 0; i < 21; i++) {
-            NormalizedLandmark lm = hand.get(i);
-            out[offset + i * 3] = lm.x() - wx;
-            out[offset + i * 3 + 1] = lm.y() - wy;
-            out[offset + i * 3 + 2] = lm.z() - wz;
-        }
-
-        out[offset + 63] = wx;
-        out[offset + 64] = wy;
-        out[offset + 65] = wz;
-
-        NormalizedLandmark indexMcp = hand.get(5);
-        NormalizedLandmark pinkyMcp = hand.get(17);
-
-        float v1x = indexMcp.x() - wx;
-        float v1y = indexMcp.y() - wy;
-        float v1z = indexMcp.z() - wz;
-
-        float v2x = pinkyMcp.x() - wx;
-        float v2y = pinkyMcp.y() - wy;
-        float v2z = pinkyMcp.z() - wz;
-
-        float nx = v1y * v2z - v1z * v2y;
-        float ny = v1z * v2x - v1x * v2z;
-        float nz = v1x * v2y - v1y * v2x;
-
-        float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
-        if (len > 1e-6f) {
-            nx /= len;
-            ny /= len;
-            nz /= len;
-        } else {
-            nx = 0f; ny = 0f; nz = 0f;
-        }
-
-        out[offset + 66] = nx;
-        out[offset + 67] = ny;
-        out[offset + 68] = nz;
-
-        for (int p = 0; p < SENYAS_BONE_PAIRS.length; p++) {
-            int idxA = SENYAS_BONE_PAIRS[p][0];
-            int idxB = SENYAS_BONE_PAIRS[p][1];
-
-            NormalizedLandmark gA = hand.get(idxA);
-            NormalizedLandmark gB = hand.get(idxB);
-
-            out[offset + 69 + p * 3] = gB.x() - gA.x();
-            out[offset + 69 + p * 3 + 1] = gB.y() - gA.y();
-            out[offset + 69 + p * 3 + 2] = gB.z() - gA.z();
         }
     }
 
@@ -1284,43 +1080,106 @@ public class GabAIPage extends Fragment {
             if (lm.y() > maxY) maxY = lm.y();
         }
 
-        int padding = 20;
-        int left = Math.max(0, (int) (minX * width) - padding);
-        int top = Math.max(0, (int) (minY * height) - padding);
-        int right = Math.min(width, (int) (maxX * width) + padding);
-        int bottom = Math.min(height, (int) (maxY * height) + padding);
+        float centerX = (minX + maxX) / 2f * width;
+        float centerY = (minY + maxY) / 2f * height;
+
+        float handWidth = (maxX - minX) * width;
+        float handHeight = (maxY - minY) * height;
+
+        // Make crop square and add 35% padding around hand for complete context
+        float boxSize = Math.max(handWidth, handHeight) * 1.35f;
+        if (boxSize < 50f) boxSize = 50f;
+
+        int left = Math.max(0, (int) (centerX - boxSize / 2f));
+        int top = Math.max(0, (int) (centerY - boxSize / 2f));
+        int right = Math.min(width, (int) (centerX + boxSize / 2f));
+        int bottom = Math.min(height, (int) (centerY + boxSize / 2f));
 
         int cropW = right - left;
         int cropH = bottom - top;
-        if (cropW <= 0 || cropH <= 0) return null;
+        if (cropW <= 10 || cropH <= 10) return null;
 
         return Bitmap.createBitmap(bitmap, left, top, cropW, cropH);
     }
 
-    private ByteBuffer convertBitmapToByteBuffer(Bitmap bitmap, Interpreter model, int rotationDegrees) {
-        int inputSize = 224;
-        try {
-            int[] inputShape = model.getInputTensor(0).shape();
-            if (inputShape.length >= 3) {
-                inputSize = inputShape[1];
-            }
-        } catch (Exception ignored) {
+    private static float[] applySoftmax(float[] logits) {
+        if (logits == null || logits.length == 0) return new float[0];
+        float sumRaw = 0f;
+        boolean allProb = true;
+        for (float v : logits) {
+            if (v < 0f || v > 1f) allProb = false;
+            sumRaw += v;
+        }
+        if (allProb && Math.abs(sumRaw - 1.0f) < 0.05f) {
+            return logits;
         }
 
-        Bitmap resized = Bitmap.createScaledBitmap(bitmap, inputSize, inputSize, true);
-        ByteBuffer byteBuffer = ByteBuffer.allocateDirect(4 * inputSize * inputSize * 3);
+        float[] probs = new float[logits.length];
+        float maxLogit = logits[0];
+        for (float val : logits) {
+            if (val > maxLogit) maxLogit = val;
+        }
+        float sum = 0f;
+        for (int i = 0; i < logits.length; i++) {
+            probs[i] = (float) Math.exp(logits[i] - maxLogit);
+            sum += probs[i];
+        }
+        if (sum > 1e-6f) {
+            for (int i = 0; i < probs.length; i++) {
+                probs[i] /= sum;
+            }
+        }
+        return probs;
+    }
+
+    private ByteBuffer convertBitmapToByteBuffer(Bitmap bitmap, Interpreter model, int rotationDegrees) {
+        int inputWidth = 224;
+        int inputHeight = 224;
+        boolean isNchw = false;
+
+        try {
+            int[] inputShape = model.getInputTensor(0).shape();
+            if (inputShape != null && inputShape.length == 4) {
+                if (inputShape[1] == 3 || inputShape[1] == 1) {
+                    // NCHW format: [Batch, Channels, Height, Width] (e.g. [1, 3, 224, 224])
+                    isNchw = true;
+                    inputHeight = inputShape[2];
+                    inputWidth = inputShape[3];
+                } else {
+                    // NHWC format: [Batch, Height, Width, Channels] (e.g. [1, 224, 224, 3])
+                    inputHeight = inputShape[1];
+                    inputWidth = inputShape[2];
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Could not determine input tensor shape, defaulting to 224x224", e);
+        }
+
+        Bitmap resized = Bitmap.createScaledBitmap(bitmap, inputWidth, inputHeight, true);
+        ByteBuffer byteBuffer = ByteBuffer.allocateDirect(4 * inputWidth * inputHeight * 3);
         byteBuffer.order(ByteOrder.nativeOrder());
 
-        int[] intValues = new int[inputSize * inputSize];
+        int[] intValues = new int[inputWidth * inputHeight];
         resized.getPixels(intValues, 0, resized.getWidth(), 0, 0, resized.getWidth(), resized.getHeight());
 
-        for (int pixel : intValues) {
-            float r = ((pixel >> 16) & 0xFF) / 255.0f;
-            float g = ((pixel >> 8) & 0xFF) / 255.0f;
-            float b = (pixel & 0xFF) / 255.0f;
-            byteBuffer.putFloat(r);
-            byteBuffer.putFloat(g);
-            byteBuffer.putFloat(b);
+        if (isNchw) {
+            // NCHW format: Channel by channel (R plane, then G plane, then B plane)
+            for (int pixel : intValues) {
+                byteBuffer.putFloat(((pixel >> 16) & 0xFF) / 255.0f);
+            }
+            for (int pixel : intValues) {
+                byteBuffer.putFloat(((pixel >> 8) & 0xFF) / 255.0f);
+            }
+            for (int pixel : intValues) {
+                byteBuffer.putFloat((pixel & 0xFF) / 255.0f);
+            }
+        } else {
+            // NHWC format: Interleaved RGB
+            for (int pixel : intValues) {
+                byteBuffer.putFloat(((pixel >> 16) & 0xFF) / 255.0f);
+                byteBuffer.putFloat(((pixel >> 8) & 0xFF) / 255.0f);
+                byteBuffer.putFloat((pixel & 0xFF) / 255.0f);
+            }
         }
 
         if (resized != bitmap) resized.recycle();
@@ -1432,32 +1291,14 @@ public class GabAIPage extends Fragment {
         }
     }
 
-    private void updateHandStatus(boolean handDetected) {
-        runOnUi(() -> {
-            if (handStatusChip != null) {
-                if (handDetected) {
-                    handStatusChip.setText("HAND DETECTED");
-                    handStatusChip.setBackgroundResource(R.drawable.bg_chip_hand_detected);
-                    handStatusChip.setTextColor(android.graphics.Color.parseColor("#34D399"));
-                } else {
-                    handStatusChip.setText("NO HAND");
-                    handStatusChip.setBackgroundResource(R.drawable.bg_chip_no_hand);
-                    handStatusChip.setTextColor(android.graphics.Color.parseColor("#10B981"));
-                }
-            }
-        });
-    }
-
     private void updateOverlay(@Nullable final List<List<NormalizedLandmark>> hands,
                                @Nullable final List<NormalizedLandmark> pose) {
         // Frame is already mirrored/rotated in rotateBitmap() for front camera.
         final boolean mirror = false;
-        final boolean handDetected = hands != null && !hands.isEmpty();
         runOnUi(() -> {
             if (landmarkOverlay != null) {
                 landmarkOverlay.setLandmarks(hands, pose, mirror);
             }
-            updateHandStatus(handDetected);
         });
     }
 
@@ -1522,13 +1363,23 @@ public class GabAIPage extends Fragment {
         }
     }
 
+    private void speakAlphabetSentence(String sentence) {
+        if (!isValidLabel(sentence) || textToSpeech == null || !textToSpeechReady) return;
+        String spelledOut = sentence.replaceAll("\\s+", ". ");
+        if (!spelledOut.endsWith(".")) {
+            spelledOut += ".";
+        }
+        try {
+            textToSpeech.speak(spelledOut, TextToSpeech.QUEUE_FLUSH, null, "gabai_alphabet_tts");
+        } catch (Exception e) {
+            Log.e(TAG, "Alphabet TTS failed", e);
+        }
+    }
+
     private void addRecognitionHistoryItem(String word, float confidence) {
         if (getContext() == null || !isValidLabel(word)) return;
 
         long now = System.currentTimeMillis();
-        boolean sameRecent = word.equalsIgnoreCase(lastHistoryLabel) && now - lastHistoryTime < HISTORY_COOLDOWN_MS;
-        if (sameRecent) return;
-
         lastHistoryLabel = word;
         lastHistoryTime = now;
 
@@ -1607,13 +1458,13 @@ public class GabAIPage extends Fragment {
             int targetChapter = (chapterNumber >= 1 && chapterNumber <= 5) ? chapterNumber : 1;
 
             boolean counts = false;
-            if (currentModelIndex == 2) {
+            if (currentModelIndex == 2) { // Numbers
                 counts = word.matches("[0-9]");
                 if (counts) recognizedNumbersSet.add(word);
-            } else if (currentModelIndex == 1) {
+            } else if (currentModelIndex == 1) { // Alphabet
                 counts = word.length() == 1 && Character.isLetter(word.charAt(0));
                 if (counts) recognizedAlphabetSet.add(word.toUpperCase(Locale.US));
-            } else {
+            } else { // Basic Words
                 counts = true;
                 recognizedWordsSet.add(word.toUpperCase(Locale.US));
             }
@@ -1638,10 +1489,9 @@ public class GabAIPage extends Fragment {
         recentPredictions.clear();
         stabilityModelIndex = -1;
         alphabetProbHistory.clear();
-        synchronized (senyasFrameHistory) {
-            senyasFrameHistory.clear();
-            senyasHandFrames = 0;
-        }
+        senyasTimeBuffer.clear();
+        senyasWindowStartMs = -1L;
+        resetSteadyHold();
         lastSpokenText = null;
         lastSpokenTime = 0;
         resultHoldUntil = 0L;
@@ -1658,21 +1508,27 @@ public class GabAIPage extends Fragment {
         switch (idx) {
             case 0:
                 if (modelIndicatorText != null) modelIndicatorText.setText("Basic Words Mode");
-                if (instructionText != null) instructionText.setText("Place your hands in view and perform a basic sign");
+                if (instructionText != null) {
+                    instructionText.setText("Show 50 basic signs and hold for 1s");
+                    instructionText.setTextColor(getResources().getColor(android.R.color.holo_green_light, null));
+                }
                 if (switchModelButton != null) switchModelButton.setText("Switch model to Alphabet");
-                if (techStatsText != null) techStatsText.setText("Sequence Buffer: 30 Frames | Latency: 2.08 ms | Threshold: >65%");
                 break;
             case 1:
                 if (modelIndicatorText != null) modelIndicatorText.setText("Alphabet Mode");
-                if (instructionText != null) instructionText.setText("Place your hand in the center box and show a letter (A-Z)");
+                if (instructionText != null) {
+                    instructionText.setText("Show letter (A-Z) and hold for 1s");
+                    instructionText.setTextColor(getResources().getColor(android.R.color.holo_green_light, null));
+                }
                 if (switchModelButton != null) switchModelButton.setText("Switch model to Numbers");
-                if (techStatsText != null) techStatsText.setText("Smoothing: 3 Frames | Threshold: >60%");
                 break;
             default:
                 if (modelIndicatorText != null) modelIndicatorText.setText("Numbers Mode");
-                if (instructionText != null) instructionText.setText("Place your hand in the center box and show a number (0-9)");
+                if (instructionText != null) {
+                    instructionText.setText("Show number (0-9) and hold for 1s");
+                    instructionText.setTextColor(getResources().getColor(android.R.color.holo_green_light, null));
+                }
                 if (switchModelButton != null) switchModelButton.setText("Switch model to Basic Words");
-                if (techStatsText != null) techStatsText.setText("Stability Window: 3 Frames | Threshold: >45%");
                 break;
         }
 
@@ -1690,5 +1546,210 @@ public class GabAIPage extends Fragment {
             }
         }
         if (confidenceText != null) confidenceText.setText("0%");
+    }
+
+    // ------------------------------------------------------------ Basic Words (SENYAS Conformer TFLite)
+    private float[] extractSenyasFrameFeatures(@Nullable List<NormalizedLandmark> poseLms, @Nullable List<List<NormalizedLandmark>> handLmsList, int imgWidth, int imgHeight) {
+        float[] f = new float[SENYAS_FEATURE_DIM];
+        if (poseLms == null || poseLms.size() <= 16) return f;
+
+        float[][] pose = new float[33][3];
+        for (int i = 0; i < Math.min(33, poseLms.size()); i++) {
+            NormalizedLandmark lm = poseLms.get(i);
+            pose[i][0] = lm.x() * imgWidth;
+            pose[i][1] = lm.y() * imgHeight;
+            pose[i][2] = lm.z() * imgWidth;
+        }
+
+        float cx = (pose[11][0] + pose[12][0]) / 2f;
+        float cy = (pose[11][1] + pose[12][1]) / 2f;
+        float cz = (pose[11][2] + pose[12][2]) / 2f;
+        float[] center = new float[]{cx, cy, cz};
+
+        float shoulderDist = (float) Math.hypot(pose[11][0] - pose[12][0], pose[11][1] - pose[12][1]);
+        float width = Math.max(shoulderDist, 1e-3f);
+
+        float[][] leftHand = null;
+        float[][] rightHand = null;
+
+        if (handLmsList != null && !handLmsList.isEmpty()) {
+            float[][] h0 = landmarksToPixelArray(handLmsList.get(0), imgWidth, imgHeight);
+            float[][] h1 = (handLmsList.size() >= 2) ? landmarksToPixelArray(handLmsList.get(1), imgWidth, imgHeight) : null;
+
+            if (h1 == null) {
+                float distLeft = (float) Math.hypot(h0[0][0] - pose[15][0], h0[0][1] - pose[15][1]);
+                float distRight = (float) Math.hypot(h0[0][0] - pose[16][0], h0[0][1] - pose[16][1]);
+                if (distLeft <= distRight) {
+                    leftHand = h0;
+                } else {
+                    rightHand = h0;
+                }
+            } else {
+                float dist0L = (float) (Math.hypot(h0[0][0] - pose[15][0], h0[0][1] - pose[15][1]) + Math.hypot(h1[0][0] - pose[16][0], h1[0][1] - pose[16][1]));
+                float dist1L = (float) (Math.hypot(h1[0][0] - pose[15][0], h1[0][1] - pose[15][1]) + Math.hypot(h0[0][0] - pose[16][0], h0[0][1] - pose[16][1]));
+                if (dist0L <= dist1L) {
+                    leftHand = h0;
+                    rightHand = h1;
+                } else {
+                    leftHand = h1;
+                    rightHand = h0;
+                }
+            }
+        }
+
+        float[][][] hands = new float[][][]{leftHand, rightHand};
+        for (int side = 0; side < 2; side++) {
+            float[][] hand = hands[side];
+            if (hand != null) {
+                float size = 1e-3f;
+                for (int i = 0; i < 21; i++) {
+                    float d = (float) Math.hypot(hand[i][0] - hand[0][0], hand[i][1] - hand[0][1]);
+                    if (d > size) size = d;
+                }
+                for (int i = 0; i < 21; i++) {
+                    for (int k = 0; k < 3; k++) {
+                        f[side * 63 + i * 3 + k] = (hand[i][k] - hand[0][k]) / size;
+                    }
+                }
+                for (int k = 0; k < 3; k++) {
+                    f[126 + side * 3 + k] = (hand[0][k] - center[k]) / width;
+                }
+                f[150 + side] = 1.0f;
+            }
+        }
+
+        int[] armIndices = new int[]{11, 13, 15, 12, 14, 16};
+        for (int n = 0; n < armIndices.length; n++) {
+            int idx = armIndices[n];
+            for (int k = 0; k < 3; k++) {
+                f[132 + n * 3 + k] = (pose[idx][k] - center[k]) / width;
+            }
+        }
+
+        return f;
+    }
+
+    private float[][] landmarksToPixelArray(List<NormalizedLandmark> lms, int w, int h) {
+        float[][] arr = new float[lms.size()][3];
+        for (int i = 0; i < lms.size(); i++) {
+            NormalizedLandmark lm = lms.get(i);
+            arr[i][0] = lm.x() * w;
+            arr[i][1] = lm.y() * h;
+            arr[i][2] = lm.z() * w;
+        }
+        return arr;
+    }
+
+    private void analyzeBasicWordsSenyasFrame(ImageProxy imageProxy) {
+        final int modelIndex = 0;
+        final Interpreter model = tfliteSenyasBasicWords;
+        final String[] labels = senyasLabels;
+
+        if (model == null || labels == null || labels.length == 0) {
+            showStatus("Basic Words model error", "", modelIndex, true);
+            imageProxy.close();
+            return;
+        }
+
+        final PoseLandmarker poseDet = poseLandmarker;
+        final HandLandmarker handDet = handLandmarker;
+        if (poseDet == null || handDet == null) {
+            showStatus("Detectors unavailable", "", modelIndex, true);
+            imageProxy.close();
+            return;
+        }
+
+        Bitmap bitmap = null;
+        Bitmap rotatedBitmap = null;
+        MPImage mpImage = null;
+        try {
+            bitmap = toBitmap(imageProxy);
+            if (bitmap == null) return;
+
+            int rot = imageProxy.getImageInfo().getRotationDegrees();
+            rotatedBitmap = rotateBitmap(bitmap, rot);
+            int imgW = rotatedBitmap.getWidth();
+            int imgH = rotatedBitmap.getHeight();
+            mpImage = new BitmapImageBuilder(rotatedBitmap).build();
+
+            PoseLandmarkerResult poseResult = poseDet.detect(mpImage);
+            List<NormalizedLandmark> poseLms = (poseResult != null && !poseResult.landmarks().isEmpty()) ? poseResult.landmarks().get(0) : null;
+
+            HandLandmarkerResult handResult = handDet.detect(mpImage);
+            List<List<NormalizedLandmark>> handLmsList = (handResult != null && !handResult.landmarks().isEmpty()) ? handResult.landmarks() : null;
+
+            updateOverlay(handLmsList, poseLms);
+
+            float[] frameFeats = extractSenyasFrameFeatures(poseLms, handLmsList, imgW, imgH);
+            long now = System.currentTimeMillis();
+
+            if (senyasWindowStartMs < 0) senyasWindowStartMs = now;
+            senyasTimeBuffer.addLast(new TimeFeaturePair(now, frameFeats));
+            while (!senyasTimeBuffer.isEmpty() && now - senyasTimeBuffer.getFirst().timeMs > 966L) {
+                senyasTimeBuffer.removeFirst();
+            }
+
+            if (senyasTimeBuffer.isEmpty() || now - senyasWindowStartMs < 966L) {
+                showStatus("Capturing sign...", "Hold steady...", modelIndex, false);
+                return;
+            }
+
+            List<float[]> frames = new ArrayList<>();
+            for (TimeFeaturePair p : senyasTimeBuffer) {
+                frames.add(p.features);
+            }
+
+            int firstActive = -1;
+            int lastActive = -1;
+            for (int i = 0; i < frames.size(); i++) {
+                float[] f = frames.get(i);
+                if (f[150] + f[151] > 0f) {
+                    if (firstActive < 0) firstActive = i;
+                    lastActive = i;
+                }
+            }
+
+            if (firstActive < 0 || lastActive - firstActive < 3) {
+                showStatus("Show your hands clearly", "", modelIndex, false);
+                return;
+            }
+
+            float[][] seq = new float[SENYAS_SEQ_LEN][SENYAS_FEATURE_DIM];
+            for (int i = 0; i < SENYAS_SEQ_LEN; i++) {
+                float ratio = (float) i / (SENYAS_SEQ_LEN - 1);
+                int idx = firstActive + Math.round(ratio * (lastActive - firstActive));
+                idx = Math.max(firstActive, Math.min(lastActive, idx));
+                seq[i] = frames.get(idx);
+            }
+
+            ByteBuffer inputBuffer = ByteBuffer.allocateDirect(1 * SENYAS_SEQ_LEN * SENYAS_FEATURE_DIM * 4);
+            inputBuffer.order(ByteOrder.nativeOrder());
+            for (int i = 0; i < SENYAS_SEQ_LEN; i++) {
+                for (float val : seq[i]) {
+                    inputBuffer.putFloat(val);
+                }
+            }
+            inputBuffer.rewind();
+
+            float[][] output = new float[1][labels.length];
+            model.run(inputBuffer, output);
+
+            float[] probs = applySoftmax(output[0]);
+            int maxIdx = getMaxIndex(probs);
+            float confidence = probs[maxIdx];
+
+            processSteadyHold(labels[maxIdx], confidence, SENYAS_CONFIDENCE_THRESHOLD, modelIndex);
+
+        } catch (Throwable e) {
+            Log.e(TAG, "Basic Words analysis failed", e);
+            showStatus("Basic Words error", "", modelIndex, true);
+        } finally {
+            closeQuietly(mpImage);
+            if (rotatedBitmap != null && rotatedBitmap != bitmap && !rotatedBitmap.isRecycled()) {
+                rotatedBitmap.recycle();
+            }
+            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+            imageProxy.close();
+        }
     }
 }
